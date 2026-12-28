@@ -1,0 +1,275 @@
+@import "tailwindcss";
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+:root,
+[data-theme="light"] {
+  --bg-app: #ffffff;
+  --bg-menu: #f8fafc;
+  --bg-panel: #ffffff;
+  --bg-panel-subtle: #fafbfc;
+  --bg-panel-elevated: #ffffff;
+  --bg-stage: #f8fafc;
+  --bg-pill-track: #f1f5f9;
+  --bg-card: #f8fafc;
+  --bg-card-hover: #eff6ff;
+  --bg-input: #f8fafc;
+  --bg-canvas: #ffffff;
+
+  --border-subtle: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --border-focus: #3b82f6;
+
+  --text-primary: #1e293b;
+  --text-secondary: #475569;
+  --text-muted: #94a3b8;
+
+  --accent: #2563eb;
+  --accent-strong: #1d4ed8;
+  --accent-text-active: #1d4ed8;
+  --accent-soft: #eff6ff;
+  --accent-border: #93c5fd;
+  --accent-text: #ffffff;
+
+  --success: #059669;
+  --success-soft: #ecfdf5;
+  --warning: #d97706;
+  --warning-soft: #fffbeb;
+  --danger: #dc2626;
+  --danger-soft: #fef2f2;
+  --violet: #7c3aed;
+  --violet-soft: #f5f3ff;
+
+  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 4px 16px rgba(15, 23, 42, 0.08);
+  --shadow-lg: 0 12px 32px rgba(15, 23, 42, 0.12);
+  --grid-dot: #cbd5e1;
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --bg-app: #0f172a;
+  --bg-menu: #111827;
+  --bg-panel: #131b2e;
+  --bg-panel-subtle: #0f1625;
+  --bg-panel-elevated: #1b2540;
+  --bg-stage: #0c1220;
+  --bg-pill-track: #0f1625;
+  --bg-card: #192338;
+  --bg-card-hover: #21304d;
+  --bg-input: #0d1424;
+  --bg-canvas: #0f172a;
+
+  --border-subtle: rgba(148, 163, 184, 0.16);
+  --border-strong: rgba(148, 163, 184, 0.3);
+  --border-focus: #60a5fa;
+
+  --text-primary: #e8eef7;
+  --text-secondary: #a2b1c6;
+  --text-muted: #64748b;
+
+  --accent: #3b82f6;
+  --accent-strong: #2563eb;
+  --accent-text-active: #60a5fa;
+  --accent-soft: rgba(59, 130, 246, 0.16);
+  --accent-border: rgba(96, 165, 250, 0.5);
+  --accent-text: #ffffff;
+
+  --success: #34d399;
+  --success-soft: rgba(52, 211, 153, 0.14);
+  --warning: #fbbf24;
+  --warning-soft: rgba(251, 191, 36, 0.14);
+  --danger: #f87171;
+  --danger-soft: rgba(248, 113, 113, 0.14);
+  --violet: #a78bfa;
+  --violet-soft: rgba(167, 139, 250, 0.14);
+
+  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 8px 20px rgba(0, 0, 0, 0.36);
+  --shadow-lg: 0 18px 42px rgba(0, 0, 0, 0.48);
+  --grid-dot: rgba(148, 163, 184, 0.2);
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-family:
+    "PingFang SC",
+    "Microsoft YaHei",
+    "Noto Sans SC",
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    Roboto,
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+.dot-grid-stage {
+  background-color: var(--bg-stage);
+  background-image: radial-gradient(var(--grid-dot) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+
+/* Compact Workbench Form Controls */
+@layer components {
+.wb-input,
+.wb-textarea {
+  width: 100%;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  border-radius: 6px;
+  padding: 5px 8px;
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
+}
+
+.wb-textarea {
+  resize: vertical;
+  line-height: 1.5;
+}
+
+.wb-input:hover,
+.wb-textarea:hover {
+  border-color: var(--border-strong);
+}
+
+.wb-input:focus,
+.wb-textarea:focus {
+  background: var(--bg-panel);
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.14);
+}
+
+.wb-select {
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 12px;
+  outline: none;
+  cursor: pointer;
+}
+
+.wb-select:hover {
+  border-color: var(--border-strong);
+}
+
+.wb-select:focus {
+  border-color: var(--border-focus);
+  background: var(--bg-panel);
+}
+
+.wb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+}
+
+.wb-btn:hover:not(:disabled) {
+  background: var(--bg-pill-track);
+  border-color: var(--border-strong);
+}
+
+.wb-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.wb-btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.wb-btn-primary:hover:not(:disabled) {
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+}
+
+.wb-btn-soft {
+  background: var(--accent-soft);
+  border-color: #bfdbfe;
+  color: var(--accent-text-active);
+  font-weight: 500;
+}
+
+[data-theme="dark"] .wb-btn-soft {
+  border-color: rgba(96, 165, 250, 0.35);
+}
+
+.wb-btn-soft:hover:not(:disabled) {
+  background: #dbeafe;
+  border-color: var(--accent-border);
+}
+
+[data-theme="dark"] .wb-btn-soft:hover:not(:disabled) {
+  background: rgba(59, 130, 246, 0.25);
+}
+
+.wb-btn-danger {
+  background: var(--danger-soft);
+  border-color: rgba(220, 38, 38, 0.2);
+  color: var(--danger);
+}
+
+.wb-btn-danger:hover:not(:disabled) {
+  background: rgba(220, 38, 38, 0.16);
+  border-color: var(--danger);
+}
+
+.wb-btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-secondary);
+}
+
+.wb-btn-ghost:hover:not(:disabled) {
+  background: var(--bg-pill-track);
+  color: var(--text-primary);
+}
+}
