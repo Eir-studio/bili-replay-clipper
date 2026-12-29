@@ -40,6 +40,16 @@ export type BiliAccount = {
   lastSyncedAt: string | null;
 };
 
+export type AnalysisMode = "highlights" | "song_clips";
+export type BiliUploadLine = "auto" | "bldsa" | "bda2" | "tx" | "alia";
+export type MediaDownloadMode =
+  | "video_muxed"
+  | "audio_only"
+  | "video_and_audio"
+  | "video_only";
+export type AudioTrackFormat = "m4a" | "mp3" | "flac" | "wav";
+export type MediaQuality = "best" | "2160p" | "1080p" | "720p";
+
 export type HighlightClip = {
   id: string;
   startSec: number;
@@ -50,6 +60,11 @@ export type HighlightClip = {
   selected: boolean;
   outputPath: string | null;
   exportedAt: string | null;
+  clipKind?: "highlight" | "song";
+  lyricsSnippet?: string | null;
+  audioOutputPath?: string | null;
+  uploadedBvid?: string | null;
+  uploadedAt?: string | null;
 };
 
 export type DownloadStatus =
@@ -74,6 +89,7 @@ export type ReplayVideo = {
   downloadStatus: DownloadStatus;
   errorMsg: string | null;
   highlights: HighlightClip[];
+  analysisMode?: AnalysisMode | null;
 };
 
 export type AiProvider = "antigravity_cli" | "gemini" | "openai_compatible";
@@ -97,6 +113,11 @@ export type AppSettings = {
   autoAnalyzeAndClip: boolean;
   clipMode: "copy" | "reencode";
   aiConcurrency: number;
+  defaultAnalysisMode: AnalysisMode;
+  exportSongMp3: boolean;
+  biliUploadLine: BiliUploadLine;
+  biliDefaultCopyright: 1 | 2;
+  biliDefaultTid: number;
   agyPath: string;
   ytdlpPath: string;
   ffmpegPath: string;
@@ -108,6 +129,7 @@ export type AppLibraryState = {
   accounts: BiliAccount[];
   videos: ReplayVideo[];
   settings: AppSettings;
+  mediaTasks?: MediaDownloadTask[];
 };
 
 export type EnvToolStatus = {
@@ -161,6 +183,137 @@ export type ClipExportItemResult = {
   clipId: string;
   outputPath: string;
   exportedAt: string;
+  audioOutputPath?: string | null;
+};
+
+export type BiliPartitionChild = {
+  id: number;
+  name: string;
+  desc: string;
+};
+
+export type BiliPartition = {
+  id: number;
+  name: string;
+  children: BiliPartitionChild[];
+};
+
+export type BiliUploadPartInput = {
+  clipId: string | null;
+  filePath: string;
+  partTitle: string;
+  partDesc: string;
+};
+
+export type BiliUploadRequest = {
+  taskId: string;
+  bvidSource: string;
+  title: string;
+  copyright: 1 | 2;
+  source: string;
+  tid: number;
+  tag: string;
+  desc: string;
+  dynamicText: string;
+  coverPath: string | null;
+  autoCover: boolean;
+  noReprint: number;
+  line: BiliUploadLine;
+  parts: BiliUploadPartInput[];
+};
+
+export type BiliUploadProgressEvent = {
+  taskId: string;
+  stage:
+    | "preparing"
+    | "cover"
+    | "uploading"
+    | "merging"
+    | "submitting"
+    | "done"
+    | "error"
+    | "cancelled";
+  partIndex: number;
+  totalParts: number;
+  percent: number;
+  speed: string;
+  message: string;
+};
+
+export type BiliUploadResult = {
+  taskId: string;
+  bvid: string;
+  aid: number;
+  url: string;
+  uploadedAt: string;
+  clipIds: string[];
+};
+
+export type MediaProbeInfo = {
+  url: string;
+  title: string;
+  uploader: string;
+  thumbnail: string;
+  durationSec: number;
+  durationText: string;
+  extractor: string;
+  availableHeights: number[];
+};
+
+export type MediaDownloadRequest = {
+  taskId: string;
+  input: string;
+  mode: MediaDownloadMode;
+  quality: MediaQuality;
+  audioFormat: AudioTrackFormat;
+  outputDir: string;
+};
+
+export type MediaDownloadProgressEvent = {
+  taskId: string;
+  percent: number;
+  speed: string;
+  eta: string;
+  status:
+    | "starting"
+    | "downloading"
+    | "extracting"
+    | "merging"
+    | "done"
+    | "error"
+    | "cancelled";
+  message: string;
+};
+
+export type MediaDownloadResult = {
+  taskId: string;
+  title: string;
+  uploader: string;
+  thumbnail: string;
+  durationSec: number;
+  videoPath: string | null;
+  audioPath: string | null;
+  videoSizeBytes: number | null;
+  audioSizeBytes: number | null;
+};
+
+export type MediaDownloadTask = {
+  id: string;
+  input: string;
+  title: string;
+  uploader: string;
+  thumbnail: string;
+  durationSec: number;
+  mode: MediaDownloadMode;
+  quality: MediaQuality;
+  audioFormat: AudioTrackFormat;
+  status: "downloading" | "done" | "error" | "cancelled";
+  videoPath: string | null;
+  audioPath: string | null;
+  videoSizeBytes: number | null;
+  audioSizeBytes: number | null;
+  errorMsg: string | null;
+  createdAt: string;
 };
 
 export function formatSec(totalSec: number): string {
@@ -214,4 +367,11 @@ export function previewClipFileName(index1Based: number, summary: string): strin
     .replace(/^[._\s]+|[._\s]+$/g, "")
     .slice(0, 42) || "精彩片段";
   return `${String(index1Based).padStart(2, "0")}_${cleaned}.mp4`;
+}
+
+export function formatSongTracklist(clips: HighlightClip[]): string {
+  return [...clips]
+    .sort((a, b) => a.startSec - b.startSec)
+    .map((clip) => `${formatSec(clip.startSec)} ${clip.summary.trim()}`)
+    .join("\n");
 }

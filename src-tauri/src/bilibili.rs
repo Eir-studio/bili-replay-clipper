@@ -85,6 +85,19 @@ fn cookie_header_from_map(cookies: &BTreeMap<String, String>) -> String {
         .join("; ")
 }
 
+pub fn get_stored_cookies() -> Option<BTreeMap<String, String>> {
+    let data = load_stored_auth()?;
+    if data.cookies.is_empty() {
+        None
+    } else {
+        Some(data.cookies)
+    }
+}
+
+pub fn build_cookie_header(cookies: &BTreeMap<String, String>) -> String {
+    cookie_header_from_map(cookies)
+}
+
 pub fn active_cookies_file() -> Option<String> {
     let p = cookies_txt_path();
     if p.is_file() {
@@ -771,6 +784,7 @@ async fn fetch_account_videos_ytdlp_fallback(
             download_status: "idle".to_string(),
             error_msg: None,
             highlights: Vec::new(),
+            analysis_mode: None,
         });
     }
 
@@ -832,6 +846,7 @@ fn parse_archive_items(
                 download_status: "idle".to_string(),
                 error_msg: None,
                 highlights: Vec::new(),
+                analysis_mode: None,
             })
         })
         .collect()
@@ -971,6 +986,7 @@ pub async fn fetch_account_videos(
                                     download_status: "idle".to_string(),
                                     error_msg: None,
                                     highlights: Vec::new(),
+                                    analysis_mode: None,
                                 })
                             })
                             .collect();
@@ -1045,6 +1061,7 @@ pub async fn fetch_single_video_info(bvid: &str, ytdlp_bin: &str) -> Result<Repl
                         download_status: "idle".to_string(),
                         error_msg: None,
                         highlights: Vec::new(),
+                        analysis_mode: None,
                     });
                 }
             }
@@ -1104,6 +1121,7 @@ pub async fn fetch_single_video_info(bvid: &str, ytdlp_bin: &str) -> Result<Repl
         download_status: "idle".to_string(),
         error_msg: None,
         highlights: Vec::new(),
+        analysis_mode: None,
     })
 }
 

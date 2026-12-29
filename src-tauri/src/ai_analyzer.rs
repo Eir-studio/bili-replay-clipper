@@ -20,6 +20,32 @@ use tokio::task::JoinSet;
 const MAX_GEMINI_CHUNK_SEC: u64 = 45 * 60; // 45 min
 const MAX_AGY_CHUNK_SEC: u64 = 30 * 60; // 30 min (keeps proxy MP4 well under 100 MB)
 const GEMINI_CHUNK_OVERLAP_SEC: u64 = 30;
+const SONG_CHUNK_OVERLAP_SEC: u64 = 300; // 5 min overlap to avoid cutting songs across chunk edges
+
+pub fn build_analysis_chunks(
+    duration_sec: u64,
+    max_chunk_sec: u64,
+    overlap_sec: u64,
+) -> Vec<(u64, u64)> {
+    let effective_dur = duration_sec.max(60);
+    let safe_max = max_chunk_sec.max(60);
+    let tail_grace = if overlap_sec >= 120 { 60 } else { 90 };
+    if effective_dur <= safe_max + tail_grace {
+        return vec![(0, effective_dur)];
+    }
+    let step = safe_max.saturating_sub(overlap_sec).max(60);
+    let mut chunks: Vec<(u64, u64)> = Vec::new();
+    let mut start = 0u64;
+    while start < effective_dur {
+        let len = safe_max.min(effective_dur - start);
+        chunks.push((start, len));
+        if start + len >= effective_dur {
+            break;
+        }
+        start = start.saturating_add(step);
+    }
+    chunks
+}
 
 fn hidden_tokio_command(program: &str) -> Command {
     let mut cmd = Command::new(program);
@@ -249,6 +275,39 @@ JSON 格式示例：\n\
     prompt
 }
 
+fn build_song_clip_prompt(
+    title: &str,
+    chunk_duration_sec: u64,
+    ai: &AiConfig,
+    extra_hint: &str,
+) -> String {
+    let mut prompt = format!(
+        "你是一位专业、克制的 B站直播歌切剪辑师。请仔细聆听这段录播视频的**音轨（人声、歌词、伴奏起止）**并观察**画面（点歌单、歌词字幕）**（标题：《{}》，当前视频长度：{}）。\n\
+请找出本段视频中主播**完整演唱的每一首歌**（不要为了少挑而漏掉歌曲；如果整段都是纯杂谈、没有唱歌，请直接返回空数组 []）。\n\
+要求：\n\
+1. 跳过纯聊天、调音试音、随口哼唱（不足 20 秒）或无演唱的纯 BGM 段落。\n\
+2. 起止时间尽量准确：前奏/第一句开唱前留 1~3 秒，尾奏/收尾后留 1~3 秒。单曲允许 35 秒到 480 秒（若只唱了半首/清唱副歌也可保留，并在 reason 中注明）。\n\
+3. summary 字段将直接作为歌切视频文件名！格式为《歌名》或《歌名》原唱（例如：《晴天》周杰伦）；如果实在听不出歌名，请填写《未识别歌名》- 一句代表性歌词。不要使用 \\ / : * ? \" < > | 这些符号。\n\
+4. lyrics 字段填写 1 到 2 句你听清的代表性歌词片段，便于用户人工核对歌名是否准确。\n\
+5. reason 字段简短说明演唱形式或完整度（例如：伴奏完整翻唱、吉他弹唱、清唱副歌）。\n\
+6. score 为 1 到 10 的整数或一位小数（按演唱完整度与表现打分）。\n\
+7. 只返回纯 JSON 数组，不要输出任何额外解释。\n\
+JSON 格式示例：\n\
+[{{\"startTime\":\"00:08:15\",\"endTime\":\"00:12:40\",\"summary\":\"《晴天》周杰伦\",\"lyrics\":\"故事的小黄花 从出生那年就飘着\",\"reason\":\"伴奏完整翻唱\",\"score\":9.2}}]",
+        title,
+        format_duration(chunk_duration_sec),
+    );
+    if !ai.custom_prompt.trim().is_empty() {
+        prompt.push_str("\n用户全局偏好：\n");
+        prompt.push_str(ai.custom_prompt.trim());
+    }
+    if !extra_hint.trim().is_empty() {
+        prompt.push_str("\n本场歌切额外要求：\n");
+        prompt.push_str(extra_hint.trim());
+    }
+    prompt
+}
+
 fn parse_time_field(val: &Value) -> u64 {
     if let Some(n) = val.as_f64() {
         return n.max(0.0).round() as u64;
@@ -277,6 +336,7 @@ fn strip_code_fences(raw: &str) -> &str {
 pub fn parse_ai_highlights_json_allow_empty(
     raw_text: &str,
     video_duration_sec: u64,
+    is_song_mode: bool,
 ) -> Result<Vec<HighlightClip>, String> {
     let json_slice = strip_code_fences(raw_text);
     let parsed: Value = serde_json::from_str(json_slice)
@@ -288,10 +348,13 @@ pub fn parse_ai_highlights_json_allow_empty(
         a
     } else if let Some(a) = parsed.get("highlights").and_then(|v| v.as_array()) {
         a
+    } else if let Some(a) = parsed.get("songs").and_then(|v| v.as_array()) {
+        a
     } else {
         return Err("AI 返回 JSON 缺少片段数组".to_string());
     };
 
+    let min_dur = if is_song_mode { 25 } else { 5 };
     let mut clips = Vec::new();
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -320,7 +383,7 @@ pub fn parse_ai_highlights_json_allow_empty(
                 end_sec = video_duration_sec;
             }
         }
-        if end_sec <= start_sec || end_sec.saturating_sub(start_sec) < 5 {
+        if end_sec <= start_sec || end_sec.saturating_sub(start_sec) < min_dur {
             continue;
         }
         if start_sec > end_sec {
@@ -330,16 +393,30 @@ pub fn parse_ai_highlights_json_allow_empty(
         let summary = item
             .get("summary")
             .or_else(|| item.get("title"))
+            .or_else(|| item.get("songName"))
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| format!("精彩片段{}", idx + 1));
+            .unwrap_or_else(|| {
+                if is_song_mode {
+                    format!("《未识别歌曲{}》", idx + 1)
+                } else {
+                    format!("精彩片段{}", idx + 1)
+                }
+            });
 
         let reason = item
             .get("reason")
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
+
+        let lyrics_snippet = item
+            .get("lyrics")
+            .or_else(|| item.get("lyricsSnippet"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
 
         let score = item
             .get("score")
@@ -357,6 +434,15 @@ pub fn parse_ai_highlights_json_allow_empty(
             selected: true,
             output_path: None,
             exported_at: None,
+            clip_kind: if is_song_mode {
+                "song".to_string()
+            } else {
+                "highlight".to_string()
+            },
+            lyrics_snippet,
+            audio_output_path: None,
+            uploaded_bvid: None,
+            uploaded_at: None,
         });
     }
 
@@ -369,11 +455,65 @@ pub fn parse_ai_highlights_json(
     raw_text: &str,
     video_duration_sec: u64,
 ) -> Result<Vec<HighlightClip>, String> {
-    let clips = parse_ai_highlights_json_allow_empty(raw_text, video_duration_sec)?;
+    let clips = parse_ai_highlights_json_allow_empty(raw_text, video_duration_sec, false)?;
     if clips.is_empty() {
         return Err("AI 未返回有效的精彩片段（可能是时间越界或片段过短）".to_string());
     }
     Ok(clips)
+}
+
+fn has_clear_song_name(summary: &str) -> bool {
+    !summary.trim().is_empty() && !summary.contains("未识别")
+}
+
+pub fn merge_and_dedup_song_clips(mut all_clips: Vec<HighlightClip>) -> Vec<HighlightClip> {
+    // Prefer longer (more complete) song rendition when deduplicating across 5-min chunk overlap.
+    // When durations are within 15s, prefer clear song title, lyrics snippet, then higher score.
+    all_clips.sort_by(|a, b| {
+        let dur_a = a.end_sec.saturating_sub(a.start_sec);
+        let dur_b = b.end_sec.saturating_sub(b.start_sec);
+        let diff = dur_a.abs_diff(dur_b);
+        if diff > 15 {
+            return dur_b.cmp(&dur_a);
+        }
+        let named_a = has_clear_song_name(&a.summary);
+        let named_b = has_clear_song_name(&b.summary);
+        if named_a != named_b {
+            return named_b.cmp(&named_a);
+        }
+        let lyr_a = a.lyrics_snippet.as_ref().is_some_and(|s| !s.is_empty());
+        let lyr_b = b.lyrics_snippet.as_ref().is_some_and(|s| !s.is_empty());
+        if lyr_a != lyr_b {
+            return lyr_b.cmp(&lyr_a);
+        }
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| dur_b.cmp(&dur_a))
+    });
+
+    let mut deduped: Vec<HighlightClip> = Vec::new();
+    for clip in all_clips {
+        let clip_dur = clip.end_sec.saturating_sub(clip.start_sec).max(1);
+        let dup = deduped.iter().any(|prev| {
+            let overlap_start = prev.start_sec.max(clip.start_sec);
+            let overlap_end = prev.end_sec.min(clip.end_sec);
+            if overlap_end <= overlap_start {
+                return false;
+            }
+            let overlap = overlap_end - overlap_start;
+            let prev_dur = prev.end_sec.saturating_sub(prev.start_sec).max(1);
+            let shorter = prev_dur.min(clip_dur);
+            overlap >= 20 || (overlap * 100) >= shorter * 35
+        });
+        if !dup {
+            deduped.push(clip);
+        }
+    }
+
+    // Never truncate in song mode: preserve every detected song chronologically
+    deduped.sort_by_key(|c| c.start_sec);
+    deduped
 }
 
 pub fn merge_and_rank_chunk_clips(
@@ -419,11 +559,14 @@ pub fn build_fast_proxy_args(
     output_path: &Path,
     start_sec: u64,
     chunk_len_sec: u64,
+    is_song_mode: bool,
 ) -> Vec<String> {
     let ss = start_sec.to_string();
     let dur = chunk_len_sec.to_string();
     let src = source_path.to_string_lossy().to_string();
     let out = output_path.to_string_lossy().to_string();
+    let audio_rate = if is_song_mode { "24000" } else { "16000" };
+    let audio_bitrate = if is_song_mode { "64k" } else { "48k" };
     vec![
         "-y".to_string(),
         "-discard".to_string(),
@@ -460,9 +603,9 @@ pub fn build_fast_proxy_args(
         "-ac".to_string(),
         "1".to_string(),
         "-ar".to_string(),
-        "16000".to_string(),
+        audio_rate.to_string(),
         "-b:a".to_string(),
-        "48k".to_string(),
+        audio_bitrate.to_string(),
         "-shortest".to_string(),
         "-movflags".to_string(),
         "+faststart".to_string(),
@@ -476,9 +619,11 @@ async fn create_proxy_chunk(
     output_path: &Path,
     start_sec: u64,
     chunk_len_sec: u64,
+    is_song_mode: bool,
 ) -> Result<(), String> {
     // 1. Fast path: demuxer-level -discard nokey + separate audio-only input (20x+ faster on AV1/HEVC)
-    let fast_args = build_fast_proxy_args(source_path, output_path, start_sec, chunk_len_sec);
+    let fast_args =
+        build_fast_proxy_args(source_path, output_path, start_sec, chunk_len_sec, is_song_mode);
     if let Ok(fast_out) = hidden_tokio_command(ffmpeg_bin)
         .args(&fast_args)
         .stdout(Stdio::null())
@@ -494,6 +639,9 @@ async fn create_proxy_chunk(
             }
         }
     }
+
+    let audio_rate = if is_song_mode { "24000" } else { "16000" };
+    let audio_bitrate = if is_song_mode { "64k" } else { "48k" };
 
     // 2. Fallback: standard single-input transcode
     let mut cmd = hidden_tokio_command(ffmpeg_bin);
@@ -514,9 +662,9 @@ async fn create_proxy_chunk(
             "-ac",
             "1",
             "-ar",
-            "16000",
+            audio_rate,
             "-b:a",
-            "48k",
+            audio_bitrate,
             "-movflags",
             "+faststart",
         ])
@@ -546,6 +694,7 @@ async fn analyze_with_gemini_chunk(
     proxy_path: &Path,
     prompt: &str,
     chunk_dur_sec: u64,
+    is_song_mode: bool,
     app: &AppHandle,
     bvid: &str,
     chunk_label: &str,
@@ -725,7 +874,7 @@ async fn analyze_with_gemini_chunk(
         .and_then(|v| v.as_str())
         .ok_or_else(|| "Gemini 响应中未找到文本内容".to_string())?;
 
-    parse_ai_highlights_json_allow_empty(raw_text, chunk_dur_sec)
+    parse_ai_highlights_json_allow_empty(raw_text, chunk_dur_sec, is_song_mode)
 }
 
 async fn analyze_with_openai_compatible(
@@ -738,6 +887,7 @@ async fn analyze_with_openai_compatible(
     duration_sec: u64,
     danmaku_hint: Option<&str>,
     extra_hint: &str,
+    is_song_mode: bool,
     app: &AppHandle,
     bvid: &str,
 ) -> Result<Vec<HighlightClip>, String> {
@@ -748,12 +898,20 @@ async fn analyze_with_openai_compatible(
             bvid: bvid.to_string(),
             stage: "preparing".to_string(),
             percent: 25.0,
-            message: format!("正在抽取 {} 张关键帧供视觉模型分析…", frame_count),
+            message: if is_song_mode {
+                format!("正在抽取 {} 张关键帧（提示：该模式仅抽帧，推荐反重力 CLI / Gemini 听音做歌切）…", frame_count)
+            } else {
+                format!("正在抽取 {} 张关键帧供视觉模型分析…", frame_count)
+            },
         },
     );
 
     let mut content_parts: Vec<Value> = Vec::new();
-    let prompt = build_highlight_prompt(title, duration_sec, ai, danmaku_hint, extra_hint, false);
+    let prompt = if is_song_mode {
+        build_song_clip_prompt(title, duration_sec, ai, extra_hint)
+    } else {
+        build_highlight_prompt(title, duration_sec, ai, danmaku_hint, extra_hint, false)
+    };
     content_parts.push(json!({ "type": "text", "text": prompt }));
 
     for i in 0..frame_count {
@@ -846,7 +1004,15 @@ async fn analyze_with_openai_compatible(
         .and_then(|v| v.as_str())
         .ok_or_else(|| "模型响应中未找到 message.content".to_string())?;
 
-    parse_ai_highlights_json(raw_text, duration_sec)
+    let clips = parse_ai_highlights_json_allow_empty(raw_text, duration_sec, is_song_mode)?;
+    if clips.is_empty() {
+        return Err(if is_song_mode {
+            "未识别到有效歌曲片段".to_string()
+        } else {
+            "AI 未返回有效的精彩片段（可能是时间越界或片段过短）".to_string()
+        });
+    }
+    Ok(clips)
 }
 
 async fn analyze_with_agy_chunk(
@@ -856,6 +1022,7 @@ async fn analyze_with_agy_chunk(
     prompt_body: &str,
     model: &str,
     chunk_dur_sec: u64,
+    is_song_mode: bool,
     app: &AppHandle,
     bvid: &str,
     chunk_label: &str,
@@ -875,7 +1042,11 @@ async fn analyze_with_agy_chunk(
                 bvid: bvid.to_string(),
                 stage: "analyzing".to_string(),
                 percent: 60.0,
-                message: "反重力 CLI 正在观看视频并挑选精彩片段…".to_string(),
+                message: if is_song_mode {
+                    "反重力 CLI 正在听音识别歌词与歌曲…".to_string()
+                } else {
+                    "反重力 CLI 正在观看视频并挑选精彩片段…".to_string()
+                },
             },
         );
     }
@@ -915,7 +1086,7 @@ async fn analyze_with_agy_chunk(
     }
 
     let raw_reply = parse_agy_cli_json_output(&stdout)?;
-    parse_ai_highlights_json_allow_empty(&raw_reply, chunk_dur_sec)
+    parse_ai_highlights_json_allow_empty(&raw_reply, chunk_dur_sec, is_song_mode)
 }
 
 fn emit_pipeline_progress(
@@ -925,10 +1096,16 @@ fn emit_pipeline_progress(
     encoded_done: usize,
     analyzed_done: usize,
     total_chunks: usize,
+    is_song_mode: bool,
 ) {
     let pct = ((encoded_done as f64 * 0.35 + analyzed_done as f64 * 0.65)
         / total_chunks.max(1) as f64)
         * 95.0;
+    let prefix = if is_song_mode {
+        "歌切并发分析中"
+    } else {
+        "并发分析中"
+    };
     let _ = app.emit(
         "analysis-progress",
         AnalysisProgressEvent {
@@ -936,8 +1113,8 @@ fn emit_pipeline_progress(
             stage: "analyzing".to_string(),
             percent: pct.clamp(5.0, 96.0),
             message: format!(
-                "并发分析中（{}路，跳过弹幕）：已压制 {}/{} 段 · 已完成看片 {}/{} 段",
-                conc, encoded_done, total_chunks, analyzed_done, total_chunks
+                "{}（{}路，跳过弹幕）：已压制 {}/{} 段 · 已完成识别 {}/{} 段",
+                prefix, conc, encoded_done, total_chunks, analyzed_done, total_chunks
             ),
         },
     );
@@ -952,7 +1129,9 @@ pub async fn analyze_replay_highlights(
     duration_sec: u64,
     settings: AppSettings,
     extra_hint: String,
+    analysis_mode: String,
 ) -> Result<Vec<HighlightClip>, String> {
+    let is_song_mode = analysis_mode == "song_clips";
     if settings.ai.provider != "antigravity_cli" && settings.ai.api_key.trim().is_empty() {
         return Err("请先在「AI与下载设置」中填写 AI 模型的 API Key（或切换为反重力 CLI）".to_string());
     }
@@ -971,6 +1150,11 @@ pub async fn analyze_replay_highlights(
     let ai_conc = settings.ai_concurrency.clamp(1, 8);
     let ffmpeg_conc = ai_conc.clamp(1, 3);
     let temp_dir = make_temp_analysis_dir(&bvid).await?;
+    let overlap_sec = if is_song_mode {
+        SONG_CHUNK_OVERLAP_SEC
+    } else {
+        GEMINI_CHUNK_OVERLAP_SEC
+    };
 
     let result = if settings.ai.provider == "antigravity_cli" {
         let Some(agy_bin) = resolve_agy_binary(&settings.agy_path) else {
@@ -978,22 +1162,7 @@ pub async fn analyze_replay_highlights(
             return Err("未检测到反重力 CLI（agy.exe），请先安装或在「AI与下载设置」中指定路径".to_string());
         };
 
-        let effective_dur = duration_sec.max(60);
-        let mut chunks: Vec<(u64, u64)> = Vec::new();
-        if effective_dur <= MAX_AGY_CHUNK_SEC + 90 {
-            chunks.push((0, effective_dur));
-        } else {
-            let mut start = 0u64;
-            while start < effective_dur {
-                let len = MAX_AGY_CHUNK_SEC.min(effective_dur - start);
-                chunks.push((start, len));
-                if start + len >= effective_dur {
-                    break;
-                }
-                start = (start + len).saturating_sub(GEMINI_CHUNK_OVERLAP_SEC);
-            }
-        }
-
+        let chunks = build_analysis_chunks(duration_sec, MAX_AGY_CHUNK_SEC, overlap_sec);
         let total_chunks = chunks.len();
         let is_multi = total_chunks > 1;
         let ffmpeg_sem = Arc::new(Semaphore::new(ffmpeg_conc));
@@ -1001,7 +1170,7 @@ pub async fn analyze_replay_highlights(
         let encoded_done = Arc::new(AtomicUsize::new(0));
         let analyzed_done = Arc::new(AtomicUsize::new(0));
 
-        emit_pipeline_progress(app, &bvid, ai_conc, 0, 0, total_chunks);
+        emit_pipeline_progress(app, &bvid, ai_conc, 0, 0, total_chunks, is_song_mode);
 
         let mut join_set: JoinSet<Result<Vec<HighlightClip>, String>> = JoinSet::new();
         for (idx, (start_sec, len_sec)) in chunks.into_iter().enumerate() {
@@ -1026,26 +1195,38 @@ pub async fn analyze_replay_highlights(
                         .acquire()
                         .await
                         .map_err(|_| "转码并发槽位异常".to_string())?;
-                    create_proxy_chunk(&ffmpeg_bin_c, &source_c, &proxy_path, start_sec, len_sec)
-                        .await?;
+                    create_proxy_chunk(
+                        &ffmpeg_bin_c,
+                        &source_c,
+                        &proxy_path,
+                        start_sec,
+                        len_sec,
+                        is_song_mode,
+                    )
+                    .await?;
                 }
                 let enc_now = enc_counter.fetch_add(1, Ordering::Relaxed) + 1;
                 let ana_now = ana_counter.load(Ordering::Relaxed);
-                emit_pipeline_progress(&app_c, &bvid_c, ai_conc, enc_now, ana_now, total_chunks);
+                emit_pipeline_progress(
+                    &app_c,
+                    &bvid_c,
+                    ai_conc,
+                    enc_now,
+                    ana_now,
+                    total_chunks,
+                    is_song_mode,
+                );
 
                 let label = if is_multi {
                     format!("（分段 {}/{}）", idx + 1, total_chunks)
                 } else {
                     String::new()
                 };
-                let prompt = build_highlight_prompt(
-                    &title_c,
-                    len_sec,
-                    &ai_cfg,
-                    None,
-                    &extra_c,
-                    is_multi,
-                );
+                let prompt = if is_song_mode {
+                    build_song_clip_prompt(&title_c, len_sec, &ai_cfg, &extra_c)
+                } else {
+                    build_highlight_prompt(&title_c, len_sec, &ai_cfg, None, &extra_c, is_multi)
+                };
 
                 let res = {
                     let _permit = a_sem
@@ -1059,6 +1240,7 @@ pub async fn analyze_replay_highlights(
                         &prompt,
                         &ai_cfg.model,
                         len_sec,
+                        is_song_mode,
                         &app_c,
                         &bvid_c,
                         &label,
@@ -1069,7 +1251,15 @@ pub async fn analyze_replay_highlights(
                 let _ = fs::remove_file(&proxy_path);
                 let ana_now = ana_counter.fetch_add(1, Ordering::Relaxed) + 1;
                 let enc_now = enc_counter.load(Ordering::Relaxed);
-                emit_pipeline_progress(&app_c, &bvid_c, ai_conc, enc_now, ana_now, total_chunks);
+                emit_pipeline_progress(
+                    &app_c,
+                    &bvid_c,
+                    ai_conc,
+                    enc_now,
+                    ana_now,
+                    total_chunks,
+                    is_song_mode,
+                );
 
                 let mut clips = res?;
                 for clip in &mut clips {
@@ -1103,9 +1293,17 @@ pub async fn analyze_replay_highlights(
         if succeeded_chunks == 0 {
             Err(last_err.unwrap_or_else(|| "所有分段分析均失败".to_string()))
         } else {
-            let final_clips = merge_and_rank_chunk_clips(all_clips, settings.ai.max_clips as usize);
+            let final_clips = if is_song_mode {
+                merge_and_dedup_song_clips(all_clips)
+            } else {
+                merge_and_rank_chunk_clips(all_clips, settings.ai.max_clips as usize)
+            };
             if final_clips.is_empty() {
-                Err("AI 未返回有效的精彩片段".to_string())
+                Err(if is_song_mode {
+                    "本场录播未识别到完整歌曲".to_string()
+                } else {
+                    "AI 未返回有效的精彩片段".to_string()
+                })
             } else {
                 Ok(final_clips)
             }
@@ -1121,22 +1319,7 @@ pub async fn analyze_replay_highlights(
             settings.ai.model.trim().to_string()
         };
 
-        let effective_dur = duration_sec.max(60);
-        let mut chunks: Vec<(u64, u64)> = Vec::new();
-        if effective_dur <= MAX_GEMINI_CHUNK_SEC + 120 {
-            chunks.push((0, effective_dur));
-        } else {
-            let mut start = 0u64;
-            while start < effective_dur {
-                let len = MAX_GEMINI_CHUNK_SEC.min(effective_dur - start);
-                chunks.push((start, len));
-                if start + len >= effective_dur {
-                    break;
-                }
-                start = (start + len).saturating_sub(GEMINI_CHUNK_OVERLAP_SEC);
-            }
-        }
-
+        let chunks = build_analysis_chunks(duration_sec, MAX_GEMINI_CHUNK_SEC, overlap_sec);
         let total_chunks = chunks.len();
         let is_multi = total_chunks > 1;
         let ffmpeg_sem = Arc::new(Semaphore::new(ffmpeg_conc));
@@ -1144,7 +1327,7 @@ pub async fn analyze_replay_highlights(
         let encoded_done = Arc::new(AtomicUsize::new(0));
         let analyzed_done = Arc::new(AtomicUsize::new(0));
 
-        emit_pipeline_progress(app, &bvid, ai_conc, 0, 0, total_chunks);
+        emit_pipeline_progress(app, &bvid, ai_conc, 0, 0, total_chunks, is_song_mode);
 
         let mut join_set: JoinSet<Result<Vec<HighlightClip>, String>> = JoinSet::new();
         for (idx, (start_sec, len_sec)) in chunks.into_iter().enumerate() {
@@ -1172,26 +1355,38 @@ pub async fn analyze_replay_highlights(
                         .acquire()
                         .await
                         .map_err(|_| "转码并发槽位异常".to_string())?;
-                    create_proxy_chunk(&ffmpeg_bin_c, &source_c, &proxy_path, start_sec, len_sec)
-                        .await?;
+                    create_proxy_chunk(
+                        &ffmpeg_bin_c,
+                        &source_c,
+                        &proxy_path,
+                        start_sec,
+                        len_sec,
+                        is_song_mode,
+                    )
+                    .await?;
                 }
                 let enc_now = enc_counter.fetch_add(1, Ordering::Relaxed) + 1;
                 let ana_now = ana_counter.load(Ordering::Relaxed);
-                emit_pipeline_progress(&app_c, &bvid_c, ai_conc, enc_now, ana_now, total_chunks);
+                emit_pipeline_progress(
+                    &app_c,
+                    &bvid_c,
+                    ai_conc,
+                    enc_now,
+                    ana_now,
+                    total_chunks,
+                    is_song_mode,
+                );
 
                 let label = if is_multi {
                     format!("（分段 {}/{}）", idx + 1, total_chunks)
                 } else {
                     String::new()
                 };
-                let prompt = build_highlight_prompt(
-                    &title_c,
-                    len_sec,
-                    &ai_cfg,
-                    None,
-                    &extra_c,
-                    is_multi,
-                );
+                let prompt = if is_song_mode {
+                    build_song_clip_prompt(&title_c, len_sec, &ai_cfg, &extra_c)
+                } else {
+                    build_highlight_prompt(&title_c, len_sec, &ai_cfg, None, &extra_c, is_multi)
+                };
 
                 let res = {
                     let _permit = a_sem
@@ -1206,6 +1401,7 @@ pub async fn analyze_replay_highlights(
                         &proxy_path,
                         &prompt,
                         len_sec,
+                        is_song_mode,
                         &app_c,
                         &bvid_c,
                         &label,
@@ -1216,7 +1412,15 @@ pub async fn analyze_replay_highlights(
                 let _ = fs::remove_file(&proxy_path);
                 let ana_now = ana_counter.fetch_add(1, Ordering::Relaxed) + 1;
                 let enc_now = enc_counter.load(Ordering::Relaxed);
-                emit_pipeline_progress(&app_c, &bvid_c, ai_conc, enc_now, ana_now, total_chunks);
+                emit_pipeline_progress(
+                    &app_c,
+                    &bvid_c,
+                    ai_conc,
+                    enc_now,
+                    ana_now,
+                    total_chunks,
+                    is_song_mode,
+                );
 
                 let mut clips = res?;
                 for clip in &mut clips {
@@ -1250,9 +1454,17 @@ pub async fn analyze_replay_highlights(
         if succeeded_chunks == 0 {
             Err(last_err.unwrap_or_else(|| "所有分段分析均失败".to_string()))
         } else {
-            let final_clips = merge_and_rank_chunk_clips(all_clips, settings.ai.max_clips as usize);
+            let final_clips = if is_song_mode {
+                merge_and_dedup_song_clips(all_clips)
+            } else {
+                merge_and_rank_chunk_clips(all_clips, settings.ai.max_clips as usize)
+            };
             if final_clips.is_empty() {
-                Err("AI 未返回有效的精彩片段".to_string())
+                Err(if is_song_mode {
+                    "本场录播未识别到完整歌曲".to_string()
+                } else {
+                    "AI 未返回有效的精彩片段".to_string()
+                })
             } else {
                 Ok(final_clips)
             }
@@ -1268,6 +1480,7 @@ pub async fn analyze_replay_highlights(
             duration_sec.max(60),
             None,
             &extra_hint,
+            is_song_mode,
             app,
             &bvid,
         )
@@ -1284,7 +1497,11 @@ pub async fn analyze_replay_highlights(
                     bvid,
                     stage: "done".to_string(),
                     percent: 100.0,
-                    message: format!("AI 已挑出 {} 个精彩片段", clips.len()),
+                    message: if is_song_mode {
+                        format!("AI 已识别出 {} 首歌曲", clips.len())
+                    } else {
+                        format!("AI 已挑出 {} 个精彩片段", clips.len())
+                    },
                 },
             );
         }
@@ -1348,6 +1565,11 @@ mod tests {
             selected: true,
             output_path: None,
             exported_at: None,
+            clip_kind: "highlight".to_string(),
+            lyrics_snippet: None,
+            audio_output_path: None,
+            uploaded_bvid: None,
+            uploaded_at: None,
         };
         let merged = merge_and_rank_chunk_clips(
             vec![
@@ -1370,6 +1592,7 @@ mod tests {
             Path::new("out.mp4"),
             1800,
             1800,
+            false,
         );
         let discard_idx = args.iter().position(|a| a == "-discard").unwrap();
         let first_i = args.iter().position(|a| a == "-i").unwrap();
@@ -1378,5 +1601,88 @@ mod tests {
         assert!(discard_idx < first_i);
         assert!(first_i < vn_idx && vn_idx < second_i);
         assert!(args.iter().any(|a| a == "1:a:0?"));
+        assert!(args.iter().any(|a| a == "16000"));
+        assert!(args.iter().any(|a| a == "48k"));
+
+        let song_args = build_fast_proxy_args(
+            Path::new("src.mp4"),
+            Path::new("out.mp4"),
+            0,
+            1800,
+            true,
+        );
+        assert!(song_args.iter().any(|a| a == "24000"));
+        assert!(song_args.iter().any(|a| a == "64k"));
+    }
+
+    #[test]
+    fn build_analysis_chunks_uses_wide_overlap_for_song_mode() {
+        let chunks = build_analysis_chunks(3600, 1800, SONG_CHUNK_OVERLAP_SEC);
+        assert!(chunks.len() >= 2);
+        assert_eq!(chunks[0], (0, 1800));
+        // Step is 1800 - 300 = 1500
+        assert_eq!(chunks[1], (1500, 1800));
+        assert_eq!(chunks[2], (3000, 600));
+        let single = build_analysis_chunks(900, 1800, SONG_CHUNK_OVERLAP_SEC);
+        assert_eq!(single, vec![(0, 900)]);
+    }
+
+    #[test]
+    fn build_song_clip_prompt_includes_lyrics_and_song_rules() {
+        let prompt = build_song_clip_prompt("歌杂回放", 1800, &AiConfig::default(), "留意日文歌");
+        assert!(prompt.contains("歌词"));
+        assert!(prompt.contains("lyrics"));
+        assert!(prompt.contains("《晴天》"));
+        assert!(prompt.contains("留意日文歌"));
+        assert!(prompt.contains("不要为了少挑而漏掉歌曲"));
+    }
+
+    #[test]
+    fn parse_ai_highlights_song_mode_extracts_lyrics_and_filters_short_humming() {
+        let raw = r#"[
+          {"startTime":"00:01:00","endTime":"00:01:15","summary":"随口哼唱","lyrics":"啦啦啦","reason":"哼唱","score":4},
+          {"startTime":"00:02:00","endTime":"00:05:30","summary":"《晴天》周杰伦","lyrics":"故事的小黄花 从出生那年就飘着","reason":"伴奏完整翻唱","score":9.3}
+        ]"#;
+        let clips = parse_ai_highlights_json_allow_empty(raw, 600, true).unwrap();
+        assert_eq!(clips.len(), 1);
+        assert_eq!(clips[0].clip_kind, "song");
+        assert_eq!(clips[0].summary, "《晴天》周杰伦");
+        assert_eq!(
+            clips[0].lyrics_snippet.as_deref(),
+            Some("故事的小黄花 从出生那年就飘着")
+        );
+    }
+
+    #[test]
+    fn merge_and_dedup_song_clips_prefers_complete_song_without_truncating() {
+        let make_song = |id: &str, s: u64, e: u64, name: &str, score: f32| HighlightClip {
+            id: id.to_string(),
+            start_sec: s,
+            end_sec: e,
+            summary: name.to_string(),
+            reason: String::new(),
+            score,
+            selected: true,
+            output_path: None,
+            exported_at: None,
+            clip_kind: "song".to_string(),
+            lyrics_snippet: Some("歌词".to_string()),
+            audio_output_path: None,
+            uploaded_bvid: None,
+            uploaded_at: None,
+        };
+        let mut input = vec![
+            make_song("cut_edge", 1700, 1800, "《跨段歌曲》", 9.9),
+            make_song("full", 1690, 1940, "《跨段歌曲》", 8.5),
+        ];
+        for i in 0..10 {
+            let base = 2100 + i * 300;
+            input.push(make_song(&format!("s{}", i), base, base + 200, &format!("《歌曲{}》", i), 8.0));
+        }
+        let merged = merge_and_dedup_song_clips(input);
+        assert_eq!(merged.len(), 11);
+        assert_eq!(merged[0].id, "full");
+        assert_eq!(merged[1].id, "s0");
+        assert_eq!(merged[10].id, "s9");
     }
 }

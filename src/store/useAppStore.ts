@@ -1,16 +1,20 @@
 import { create } from "zustand";
 import { saveLibraryState } from "../io/tauriApi.ts";
 import type {
+  AnalysisMode,
   AnalysisProgressEvent,
   AppLibraryState,
   AppSettings,
   BiliAccount,
   BiliAuthInfo,
+  BiliUploadProgressEvent,
   ClipExportItemResult,
   ClipProgressEvent,
   DownloadProgressEvent,
   EnvToolStatus,
   HighlightClip,
+  MediaDownloadProgressEvent,
+  MediaDownloadTask,
   ReplayVideo,
 } from "../types/app.ts";
 
@@ -21,6 +25,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoAnalyzeAndClip: false,
   clipMode: "copy",
   aiConcurrency: 4,
+  defaultAnalysisMode: "highlights",
+  exportSongMp3: false,
+  biliUploadLine: "auto",
+  biliDefaultCopyright: 2,
+  biliDefaultTid: 138,
   agyPath: "",
   ytdlpPath: "",
   ffmpegPath: "",
@@ -60,6 +69,7 @@ function schedulePersist(getState: () => AppStoreState) {
       accounts: s.accounts,
       videos: s.videos,
       settings: s.settings,
+      mediaTasks: s.mediaTasks,
     };
     void saveLibraryState(payload);
   }, 350);
@@ -73,6 +83,7 @@ type AppStoreState = {
   videos: ReplayVideo[];
   settings: AppSettings;
   tools: EnvToolStatus[];
+  mediaTasks: MediaDownloadTask[];
 
   selectedAccountUid: string | null; // null = 全部账号 / 手动导入
   selectedClipBvid: string | null;
@@ -80,6 +91,8 @@ type AppStoreState = {
   downloadProgress: Record<string, DownloadProgressEvent>;
   analysisProgress: Record<string, AnalysisProgressEvent>;
   clipProgress: Record<string, ClipProgressEvent>;
+  uploadProgress: Record<string, BiliUploadProgressEvent>;
+  mediaDownloadProgress: Record<string, MediaDownloadProgressEvent>;
 
   setQrModalOpen: (open: boolean) => void;
   setAuth: (auth: BiliAuthInfo) => void;
@@ -100,10 +113,24 @@ type AppStoreState = {
   updateVideo: (bvid: string, patch: Partial<ReplayVideo>) => void;
   removeVideo: (bvid: string) => void;
 
-  setVideoHighlights: (bvid: string, highlights: HighlightClip[]) => void;
+  setVideoHighlights: (
+    bvid: string,
+    highlights: HighlightClip[],
+    analysisMode?: AnalysisMode,
+  ) => void;
   updateHighlight: (bvid: string, clipId: string, patch: Partial<HighlightClip>) => void;
   removeHighlight: (bvid: string, clipId: string) => void;
   applyExportResults: (bvid: string, results: ClipExportItemResult[]) => void;
+  applyUploadResult: (
+    bvid: string,
+    clipIds: string[],
+    uploadedBvid: string,
+    uploadedAt: string,
+  ) => void;
+
+  upsertMediaTask: (task: MediaDownloadTask) => void;
+  updateMediaTask: (id: string, patch: Partial<MediaDownloadTask>) => void;
+  removeMediaTask: (id: string) => void;
 
   updateSettings: (patch: Partial<AppSettings>) => void;
   updateAiSettings: (patch: Partial<AppSettings["ai"]>) => void;
@@ -111,8 +138,11 @@ type AppStoreState = {
   onDownloadProgress: (ev: DownloadProgressEvent) => void;
   onAnalysisProgress: (ev: AnalysisProgressEvent) => void;
   onClipProgress: (ev: ClipProgressEvent) => void;
+  onUploadProgress: (ev: BiliUploadProgressEvent) => void;
+  onMediaDownloadProgress: (ev: MediaDownloadProgressEvent) => void;
   clearAnalysisProgress: (bvid: string) => void;
   clearClipProgress: (bvid: string) => void;
+  clearUploadProgress: (taskId: string) => void;
 
   exportLibrarySnapshot: () => AppLibraryState;
 };
@@ -125,6 +155,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   videos: [],
   settings: DEFAULT_SETTINGS,
   tools: [],
+  mediaTasks: [],
 
   selectedAccountUid: null,
   selectedClipBvid: null,
@@ -132,6 +163,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   downloadProgress: {},
   analysisProgress: {},
   clipProgress: {},
+  uploadProgress: {},
+  mediaDownloadProgress: {},
 
   setQrModalOpen: (qrModalOpen) => set({ qrModalOpen }),
   setAuth: (auth) => set({ auth }),
@@ -153,10 +186,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         downloadStatus:
           v.downloadStatus === "downloading" ? "idle" : v.downloadStatus,
       })),
+      mediaTasks: (lib.mediaTasks ?? []).map((t) => ({
+        ...t,
+        status: t.status === "downloading" ? "cancelled" : t.status,
+      })),
       settings: {
         ...DEFAULT_SETTINGS,
         ...(lib.settings ?? {}),
         aiConcurrency: lib.settings?.aiConcurrency ?? 4,
+        defaultAnalysisMode: lib.settings?.defaultAnalysisMode ?? "highlights",
+        exportSongMp3: lib.settings?.exportSongMp3 ?? false,
+        biliUploadLine: lib.settings?.biliUploadLine ?? "auto",
+        biliDefaultCopyright: lib.settings?.biliDefaultCopyright ?? 2,
+        biliDefaultTid: lib.settings?.biliDefaultTid ?? 138,
         ai: {
           ...DEFAULT_SETTINGS.ai,
           ...(lib.settings?.ai ?? {}),
@@ -329,10 +371,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     schedulePersist(get);
   },
 
-  setVideoHighlights: (bvid, highlights) => {
+  setVideoHighlights: (bvid, highlights, analysisMode) => {
     set((state) => ({
       videos: state.videos.map((v) =>
-        v.bvid === bvid ? { ...v, highlights } : v,
+        v.bvid === bvid
+          ? {
+              ...v,
+              highlights,
+              analysisMode: analysisMode ?? v.analysisMode ?? "highlights",
+            }
+          : v,
       ),
     }));
     schedulePersist(get);
@@ -379,12 +427,59 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                       ...c,
                       outputPath: hit.outputPath,
                       exportedAt: hit.exportedAt,
+                      audioOutputPath: hit.audioOutputPath ?? c.audioOutputPath ?? null,
                     }
                   : c;
               }),
             }
           : v,
       ),
+    }));
+    schedulePersist(get);
+  },
+
+  applyUploadResult: (bvid, clipIds, uploadedBvid, uploadedAt) => {
+    const idSet = new Set(clipIds);
+    set((state) => ({
+      videos: state.videos.map((v) =>
+        v.bvid === bvid
+          ? {
+              ...v,
+              highlights: v.highlights.map((c) =>
+                idSet.has(c.id)
+                  ? { ...c, uploadedBvid, uploadedAt }
+                  : c,
+              ),
+            }
+          : v,
+      ),
+    }));
+    schedulePersist(get);
+  },
+
+  upsertMediaTask: (task) => {
+    set((state) => {
+      const exists = state.mediaTasks.some((t) => t.id === task.id);
+      const next = exists
+        ? state.mediaTasks.map((t) => (t.id === task.id ? task : t))
+        : [task, ...state.mediaTasks];
+      return { mediaTasks: next.slice(0, 60) };
+    });
+    schedulePersist(get);
+  },
+
+  updateMediaTask: (id, patch) => {
+    set((state) => ({
+      mediaTasks: state.mediaTasks.map((t) =>
+        t.id === id ? { ...t, ...patch } : t,
+      ),
+    }));
+    schedulePersist(get);
+  },
+
+  removeMediaTask: (id) => {
+    set((state) => ({
+      mediaTasks: state.mediaTasks.filter((t) => t.id !== id),
     }));
     schedulePersist(get);
   },
@@ -424,6 +519,18 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }));
   },
 
+  onUploadProgress: (ev) => {
+    set((state) => ({
+      uploadProgress: { ...state.uploadProgress, [ev.taskId]: ev },
+    }));
+  },
+
+  onMediaDownloadProgress: (ev) => {
+    set((state) => ({
+      mediaDownloadProgress: { ...state.mediaDownloadProgress, [ev.taskId]: ev },
+    }));
+  },
+
   clearAnalysisProgress: (bvid) => {
     set((state) => {
       const next = { ...state.analysisProgress };
@@ -440,12 +547,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     });
   },
 
+  clearUploadProgress: (taskId) => {
+    set((state) => {
+      const next = { ...state.uploadProgress };
+      delete next[taskId];
+      return { uploadProgress: next };
+    });
+  },
+
   exportLibrarySnapshot: () => {
     const s = get();
     return {
       accounts: s.accounts,
       videos: s.videos,
       settings: s.settings,
+      mediaTasks: s.mediaTasks,
     };
   },
 }));

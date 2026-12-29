@@ -51,6 +51,7 @@ pub async fn export_clips(
     clips: Vec<HighlightClip>,
     settings: AppSettings,
     index_offset: Option<usize>,
+    export_mp3: bool,
 ) -> Result<Vec<ClipExportItemResult>, String> {
     let source = Path::new(&video_path);
     if !source.is_file() {
@@ -165,6 +166,27 @@ pub async fn export_clips(
         }
 
         let out_str = out_path.to_string_lossy().to_string();
+        let mut audio_output_path: Option<String> = None;
+
+        if export_mp3 {
+            let mp3_path = out_path.with_extension("mp3");
+            let mp3_out = hidden_tokio_command(&ffmpeg_bin)
+                .arg("-y")
+                .arg("-i")
+                .arg(&out_path)
+                .args(["-vn", "-c:a", "libmp3lame", "-b:a", "320k"])
+                .arg(&mp3_path)
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .output()
+                .await;
+            if let Ok(o) = mp3_out {
+                if o.status.success() && mp3_path.is_file() {
+                    audio_output_path = Some(mp3_path.to_string_lossy().to_string());
+                }
+            }
+        }
+
         let exported_at = now_iso();
         let _ = app.emit(
             "clip-progress",
@@ -182,6 +204,7 @@ pub async fn export_clips(
             clip_id: clip.id,
             output_path: out_str,
             exported_at,
+            audio_output_path,
         });
     }
 

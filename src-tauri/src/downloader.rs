@@ -1,8 +1,11 @@
 use crate::bilibili::active_cookies_file;
 use crate::models::{
-    managed_bin_dir, sanitize_filename, AppSettings, DownloadProgressEvent, DownloadResult,
-    EnvToolStatus, ToolInstallProgressEvent,
+    format_duration, normalize_bili_image_url, parse_bvid_from_input, managed_bin_dir,
+    sanitize_filename, AppSettings, DownloadProgressEvent, DownloadResult, EnvToolStatus,
+    MediaDownloadProgressEvent, MediaDownloadRequest, MediaDownloadResult, MediaProbeInfo,
+    ToolInstallProgressEvent,
 };
+use std::collections::BTreeSet;
 use reqwest::Client;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -784,6 +787,566 @@ pub fn cancel_download(manager: &DownloadManager, bvid: &str) -> Result<bool, St
     Ok(true)
 }
 
+// === Standalone Video & Audio Track Downloader / Extractor ===
+
+pub fn normalize_media_input_url(input: &str) -> Result<String, String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return Err("请输入视频链接或 B站 BV 号".to_string());
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        return Ok(trimmed.to_string());
+    }
+    if let Ok(bvid) = parse_bvid_from_input(trimmed) {
+        return Ok(format!("https://www.bilibili.com/video/{}", bvid));
+    }
+    Err("无法识别该输入，请粘贴完整的 http(s):// 视频链接或 B站 BV 号".to_string())
+}
+
+pub fn is_bilibili_url(url: &str) -> bool {
+    let lower = url.trim().to_lowercase();
+    let without_scheme = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+        .unwrap_or(&lower);
+    let host = without_scheme
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .split('?')
+        .next()
+        .unwrap_or("")
+        .split(':')
+        .next()
+        .unwrap_or("");
+    host == "bilibili.com"
+        || host.ends_with(".bilibili.com")
+        || host == "b23.tv"
+        || host.ends_with(".b23.tv")
+}
+
+pub fn build_media_format_expr(mode: &str, quality: &str) -> String {
+    match mode {
+        "audio_only" => "bestaudio/best".to_string(),
+        "video_only" => match quality {
+            "2160p" => "bestvideo[height<=2160]/bestvideo".to_string(),
+            "1080p" => "bestvideo[height<=1080]/bestvideo".to_string(),
+            "720p" => "bestvideo[height<=720]/bestvideo".to_string(),
+            _ => "bestvideo/best".to_string(),
+        },
+        _ => match quality {
+            "2160p" => "bestvideo[height<=2160]+bestaudio/best[height<=2160]/best".to_string(),
+            "1080p" => "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best".to_string(),
+            "720p" => "bestvideo[height<=720]+bestaudio/best[height<=720]/best".to_string(),
+            _ => "bestvideo+bestaudio/best".to_string(),
+        },
+    }
+}
+
+fn normalized_audio_ext(audio_format: &str) -> &'static str {
+    match audio_format.trim().to_lowercase().as_str() {
+        "mp3" => "mp3",
+        "flac" => "flac",
+        "wav" => "wav",
+        _ => "m4a",
+    }
+}
+
+pub fn build_audio_extract_args(input: &Path, output: &Path, audio_format: &str) -> Vec<String> {
+    let src = input.to_string_lossy().to_string();
+    let out = output.to_string_lossy().to_string();
+    match normalized_audio_ext(audio_format) {
+        "mp3" => vec![
+            "-y", "-i", &src, "-vn", "-c:a", "libmp3lame", "-b:a", "320k", &out,
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect(),
+        "flac" => vec!["-y", "-i", &src, "-vn", "-c:a", "flac", &out]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        "wav" => vec!["-y", "-i", &src, "-vn", "-c:a", "pcm_s16le", &out]
+            .into_iter()
+            .map(String::from)
+            .collect(),
+        _ => vec![
+            "-y", "-i", &src, "-vn", "-c:a", "aac", "-b:a", "256k", "-movflags", "+faststart", &out,
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect(),
+    }
+}
+
+fn unique_output_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let safe_stem = sanitize_filename(stem, 64);
+    let cand = dir.join(format!("{}.{}", safe_stem, ext));
+    if !cand.exists() {
+        return cand;
+    }
+    for n in 2..999 {
+        let alt = dir.join(format!("{}_{}.{}", safe_stem, n, ext));
+        if !alt.exists() {
+            return alt;
+        }
+    }
+    dir.join(format!("{}_dup.{}", safe_stem, ext))
+}
+
+pub async fn probe_media_url(
+    input: &str,
+    settings: &AppSettings,
+) -> Result<MediaProbeInfo, String> {
+    let url = normalize_media_input_url(input)?;
+    let ytdlp_bin = resolve_binary(&settings.ytdlp_path, "yt-dlp")
+        .ok_or_else(|| "未检测到 yt-dlp，请先一键自动下载缺失依赖".to_string())?;
+
+    let mut cmd = hidden_tokio_command(&ytdlp_bin);
+    cmd.env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .arg("--dump-single-json")
+        .arg("--no-playlist")
+        .arg("--no-warnings");
+    if is_bilibili_url(&url) {
+        if let Some(cf) = active_cookies_file() {
+            cmd.arg("--cookies").arg(cf);
+        }
+    }
+    cmd.arg(&url).stdout(Stdio::piped()).stderr(Stdio::piped());
+
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| format!("调用 yt-dlp 解析失败: {}", e))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "解析链接失败：{}",
+            err.lines().last().unwrap_or("请检查链接是否有效或需要登录")
+        ));
+    }
+
+    let json: Value = serde_json::from_slice(&out.stdout)
+        .map_err(|e| format!("解析视频信息 JSON 失败: {}", e))?;
+    let title = json
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("未命名视频")
+        .to_string();
+    let uploader = json
+        .get("uploader")
+        .or_else(|| json.get("channel"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("未知作者")
+        .to_string();
+    let thumbnail = json
+        .get("thumbnail")
+        .and_then(|v| v.as_str())
+        .map(normalize_bili_image_url)
+        .unwrap_or_default();
+    let duration_sec = json
+        .get("duration")
+        .and_then(|v| v.as_f64())
+        .map(|d| d.max(0.0).round() as u64)
+        .unwrap_or(0);
+    let extractor = json
+        .get("extractor_key")
+        .or_else(|| json.get("extractor"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let mut heights: BTreeSet<u64> = BTreeSet::new();
+    if let Some(formats) = json.get("formats").and_then(|v| v.as_array()) {
+        for fmt in formats {
+            let vcodec = fmt.get("vcodec").and_then(|v| v.as_str()).unwrap_or("none");
+            if vcodec == "none" {
+                continue;
+            }
+            if let Some(h) = fmt.get("height").and_then(|v| v.as_u64()) {
+                if h >= 240 {
+                    heights.insert(h);
+                }
+            }
+        }
+    }
+    let mut available_heights: Vec<u64> = heights.into_iter().collect();
+    available_heights.reverse();
+
+    Ok(MediaProbeInfo {
+        url,
+        title,
+        uploader,
+        thumbnail,
+        duration_sec,
+        duration_text: format_duration(duration_sec),
+        extractor,
+        available_heights,
+    })
+}
+
+pub async fn extract_local_audio_track(
+    video_path: &str,
+    audio_format: &str,
+    output_dir: Option<&str>,
+    settings: &AppSettings,
+) -> Result<String, String> {
+    let source = Path::new(video_path);
+    if !source.is_file() {
+        return Err(format!("找不到本地视频文件：{}", video_path));
+    }
+    let ffmpeg_bin = resolve_binary(&settings.ffmpeg_path, "ffmpeg")
+        .ok_or_else(|| "未检测到 ffmpeg，无法提取音轨".to_string())?;
+
+    let ext = normalized_audio_ext(audio_format);
+    let target_dir = if let Some(dir) = output_dir.filter(|d| !d.trim().is_empty()) {
+        PathBuf::from(dir.trim())
+    } else if let Some(parent) = source.parent() {
+        parent.to_path_buf()
+    } else {
+        PathBuf::from(&settings.download_dir).join("音视频提取")
+    };
+    fs::create_dir_all(&target_dir).map_err(|e| format!("创建音轨输出目录失败: {}", e))?;
+
+    let stem = source
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("audio");
+    let out_path = unique_output_path(&target_dir, &format!("{}_音轨", stem), ext);
+
+    // For M4A, attempt lossless stream copy first for instant extraction
+    if ext == "m4a" {
+        let copy_out = hidden_tokio_command(&ffmpeg_bin)
+            .arg("-y")
+            .arg("-i")
+            .arg(source)
+            .args(["-vn", "-c:a", "copy", "-movflags", "+faststart"])
+            .arg(&out_path)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .await;
+        if let Ok(o) = copy_out {
+            if o.status.success()
+                && fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0) > 1024
+            {
+                return Ok(out_path.to_string_lossy().to_string());
+            }
+        }
+    }
+
+    let args = build_audio_extract_args(source, &out_path, ext);
+    let out = hidden_tokio_command(&ffmpeg_bin)
+        .args(&args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .await
+        .map_err(|e| format!("启动 ffmpeg 提取音轨失败: {}", e))?;
+
+    if !out.status.success() || !out_path.is_file() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "提取音轨失败：{}",
+            err.lines().last().unwrap_or("未知错误")
+        ));
+    }
+
+    Ok(out_path.to_string_lossy().to_string())
+}
+
+pub async fn download_media_asset(
+    app: &AppHandle,
+    manager: &DownloadManager,
+    req: MediaDownloadRequest,
+    settings: AppSettings,
+) -> Result<MediaDownloadResult, String> {
+    let url = normalize_media_input_url(&req.input)?;
+    let ytdlp_bin = resolve_binary(&settings.ytdlp_path, "yt-dlp")
+        .ok_or_else(|| "未检测到 yt-dlp，请先一键自动下载缺失依赖".to_string())?;
+    let ffmpeg_bin = resolve_binary(&settings.ffmpeg_path, "ffmpeg")
+        .ok_or_else(|| "未检测到 ffmpeg，请先一键自动下载缺失依赖".to_string())?;
+    let ffprobe_bin = resolve_binary(&settings.ffprobe_path, "ffprobe")
+        .unwrap_or_else(|| "ffprobe".to_string());
+
+    let target_dir = if !req.output_dir.trim().is_empty() {
+        PathBuf::from(req.output_dir.trim())
+    } else {
+        PathBuf::from(&settings.download_dir).join("音视频提取")
+    };
+    fs::create_dir_all(&target_dir).map_err(|e| format!("创建输出目录失败: {}", e))?;
+
+    let emit = |pct: f64, speed: &str, eta: &str, status: &str, msg: &str| {
+        let _ = app.emit(
+            "media-download-progress",
+            MediaDownloadProgressEvent {
+                task_id: req.task_id.clone(),
+                percent: pct,
+                speed: speed.to_string(),
+                eta: eta.to_string(),
+                status: status.to_string(),
+                message: msg.to_string(),
+            },
+        );
+    };
+
+    emit(0.0, "", "", "starting", "正在解析媒体信息…");
+    let probe = probe_media_url(&url, &settings).await.ok();
+    let format_expr = build_media_format_expr(&req.mode, &req.quality);
+    let ext = normalized_audio_ext(&req.audio_format);
+    let suffix = match req.mode.as_str() {
+        "audio_only" => "_音轨",
+        "video_only" => "_无声视频",
+        _ => "",
+    };
+    let output_tpl = target_dir
+        .join(format!("%(title).60s{} [%(id)s].%(ext)s", suffix))
+        .to_string_lossy()
+        .to_string();
+
+    let mut cmd = hidden_tokio_command(&ytdlp_bin);
+    cmd.env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .arg("--no-quiet")
+        .arg("--progress")
+        .arg("--newline")
+        .arg("--no-color")
+        .arg("--no-playlist")
+        .arg("-f")
+        .arg(&format_expr);
+
+    match req.mode.as_str() {
+        "audio_only" => {
+            cmd.args(["-x", "--audio-format", ext, "--audio-quality", "0"]);
+        }
+        "video_only" => {
+            cmd.args(["--remux-video", "mp4"]);
+        }
+        _ => {
+            cmd.args(["--merge-output-format", "mp4"]);
+        }
+    }
+
+    cmd.args(["--print", "after_move:filepath", "-o", &output_tpl]);
+    if let Some(ffmpeg_dir) = Path::new(&ffmpeg_bin).parent() {
+        cmd.arg("--ffmpeg-location").arg(ffmpeg_dir);
+    }
+    if is_bilibili_url(&url) {
+        if let Some(cf) = active_cookies_file() {
+            cmd.arg("--cookies").arg(cf);
+        }
+    }
+    cmd.arg(&url).stdout(Stdio::piped()).stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("启动 yt-dlp 下载进程失败: {}", e))?;
+
+    if let Some(pid) = child.id() {
+        if let Ok(mut guard) = manager.active_pids.lock() {
+            guard.insert(req.task_id.clone(), pid);
+        }
+    }
+
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let app_out = app.clone();
+    let tid_out = req.task_id.clone();
+    let app_err = app.clone();
+    let tid_err = req.task_id.clone();
+    let mode_clone = req.mode.clone();
+
+    let handle_line = move |app_h: &AppHandle, tid: &str, line: &str| {
+        if let Some((pct, speed, eta)) = parse_ytdlp_progress_line(line) {
+            let scaled = if mode_clone == "video_and_audio" {
+                pct * 0.85
+            } else {
+                pct
+            };
+            let _ = app_h.emit(
+                "media-download-progress",
+                MediaDownloadProgressEvent {
+                    task_id: tid.to_string(),
+                    percent: scaled.clamp(0.0, 99.0),
+                    speed,
+                    eta,
+                    status: "downloading".to_string(),
+                    message: "正在下载…".to_string(),
+                },
+            );
+        } else if line.contains("[Merger]") || line.contains("Merging formats") {
+            let _ = app_h.emit(
+                "media-download-progress",
+                MediaDownloadProgressEvent {
+                    task_id: tid.to_string(),
+                    percent: 88.0,
+                    speed: String::new(),
+                    eta: String::new(),
+                    status: "merging".to_string(),
+                    message: "正在合并音视频流…".to_string(),
+                },
+            );
+        } else if line.contains("[ExtractAudio]") {
+            let _ = app_h.emit(
+                "media-download-progress",
+                MediaDownloadProgressEvent {
+                    task_id: tid.to_string(),
+                    percent: 92.0,
+                    speed: String::new(),
+                    eta: String::new(),
+                    status: "extracting".to_string(),
+                    message: "正在转换音轨格式…".to_string(),
+                },
+            );
+        }
+    };
+
+    let stdout_task = tokio::spawn(async move {
+        let mut files: Vec<PathBuf> = Vec::new();
+        if let Some(stream) = stdout {
+            let mut reader = BufReader::new(stream).lines();
+            while let Ok(Some(line)) = reader.next_line().await {
+                let t = line.trim();
+                if t.is_empty() {
+                    continue;
+                }
+                handle_line(&app_out, &tid_out, t);
+                let cand = PathBuf::from(t);
+                if cand.is_file() {
+                    files.push(cand);
+                }
+            }
+        }
+        files
+    });
+
+    let stderr_task = tokio::spawn(async move {
+        let mut errs: Vec<String> = Vec::new();
+        if let Some(stream) = stderr {
+            let mut reader = BufReader::new(stream).lines();
+            while let Ok(Some(line)) = reader.next_line().await {
+                let t = line.trim();
+                if t.is_empty() {
+                    continue;
+                }
+                if parse_ytdlp_progress_line(t).is_some()
+                    || t.contains("[Merger]")
+                    || t.contains("[ExtractAudio]")
+                {
+                    let _ = app_err.emit(
+                        "media-download-progress",
+                        MediaDownloadProgressEvent {
+                            task_id: tid_err.clone(),
+                            percent: parse_ytdlp_progress_line(t)
+                                .map(|(p, _, _)| p)
+                                .unwrap_or(92.0),
+                            speed: parse_ytdlp_progress_line(t)
+                                .map(|(_, s, _)| s)
+                                .unwrap_or_default(),
+                            eta: parse_ytdlp_progress_line(t)
+                                .map(|(_, _, e)| e)
+                                .unwrap_or_default(),
+                            status: "downloading".to_string(),
+                            message: "正在处理…".to_string(),
+                        },
+                    );
+                } else {
+                    errs.push(t.to_string());
+                    if errs.len() > 8 {
+                        errs.remove(0);
+                    }
+                }
+            }
+        }
+        errs
+    });
+
+    let status = child
+        .wait()
+        .await
+        .map_err(|e| format!("等待下载进程失败: {}", e))?;
+
+    let was_cancelled = manager
+        .active_pids
+        .lock()
+        .map(|mut g| g.remove(&req.task_id).is_none())
+        .unwrap_or(false);
+
+    let files = stdout_task.await.unwrap_or_default();
+    let errs = stderr_task.await.unwrap_or_default();
+
+    if !status.success() {
+        if was_cancelled {
+            emit(0.0, "", "", "cancelled", "下载已取消");
+            return Err("下载已取消".to_string());
+        }
+        let msg = format!("下载失败：{}", errs.join(" | "));
+        emit(0.0, "", "", "error", &msg);
+        return Err(msg);
+    }
+
+    let primary = files
+        .into_iter()
+        .rev()
+        .find(|p| p.is_file())
+        .ok_or_else(|| "下载已完成，但未定位到输出文件".to_string())?;
+
+    let mut video_path: Option<String> = None;
+    let mut audio_path: Option<String> = None;
+    let mut video_size_bytes: Option<u64> = None;
+    let mut audio_size_bytes: Option<u64> = None;
+
+    if req.mode == "audio_only" {
+        audio_size_bytes = fs::metadata(&primary).ok().map(|m| m.len());
+        audio_path = Some(primary.to_string_lossy().to_string());
+    } else if req.mode == "video_and_audio" {
+        video_size_bytes = fs::metadata(&primary).ok().map(|m| m.len());
+        video_path = Some(primary.to_string_lossy().to_string());
+        emit(90.0, "", "", "extracting", &format!("正在分离导出 {} 独立音轨…", ext.to_uppercase()));
+        let extracted = extract_local_audio_track(
+            &primary.to_string_lossy(),
+            ext,
+            Some(&target_dir.to_string_lossy()),
+            &settings,
+        )
+        .await?;
+        audio_size_bytes = fs::metadata(&extracted).ok().map(|m| m.len());
+        audio_path = Some(extracted);
+    } else {
+        video_size_bytes = fs::metadata(&primary).ok().map(|m| m.len());
+        video_path = Some(primary.to_string_lossy().to_string());
+    }
+
+    let (probed_dur, _) = probe_video_duration_and_size(&ffprobe_bin, &primary).await;
+    emit(100.0, "", "", "done", "下载完成");
+
+    Ok(MediaDownloadResult {
+        task_id: req.task_id,
+        title: probe
+            .as_ref()
+            .map(|p| p.title.clone())
+            .unwrap_or_else(|| {
+                primary
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("媒体文件")
+                    .to_string()
+            }),
+        uploader: probe.as_ref().map(|p| p.uploader.clone()).unwrap_or_default(),
+        thumbnail: probe.as_ref().map(|p| p.thumbnail.clone()).unwrap_or_default(),
+        duration_sec: if probed_dur > 0 {
+            probed_dur
+        } else {
+            probe.as_ref().map(|p| p.duration_sec).unwrap_or(0)
+        },
+        video_path,
+        audio_path,
+        video_size_bytes,
+        audio_size_bytes,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -867,5 +1430,53 @@ mod tests {
         let found = resolve_binary_in_dir(&dir, "sample-tool");
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(found.as_deref(), Some(fake.to_string_lossy().as_ref()));
+    }
+
+    #[test]
+    fn normalize_media_input_url_expands_bvid_and_validates() {
+        assert_eq!(
+            normalize_media_input_url("BV1xx411c7mD").unwrap(),
+            "https://www.bilibili.com/video/BV1xx411c7mD"
+        );
+        assert_eq!(
+            normalize_media_input_url("https://www.youtube.com/watch?v=abc").unwrap(),
+            "https://www.youtube.com/watch?v=abc"
+        );
+        assert!(normalize_media_input_url("   ").is_err());
+        assert!(normalize_media_input_url("not-a-url").is_err());
+    }
+
+    #[test]
+    fn is_bilibili_url_scopes_cookies_safely() {
+        assert!(is_bilibili_url("https://www.bilibili.com/video/BV1xx411c7mD"));
+        assert!(is_bilibili_url("https://b23.tv/abc123"));
+        assert!(!is_bilibili_url("https://www.youtube.com/watch?v=abc"));
+        assert!(!is_bilibili_url("https://evil-bilibili.com/fake"));
+    }
+
+    #[test]
+    fn build_media_format_expr_covers_all_modes() {
+        assert_eq!(build_media_format_expr("audio_only", "1080p"), "bestaudio/best");
+        assert!(build_media_format_expr("video_only", "720p").contains("bestvideo[height<=720]"));
+        assert!(build_media_format_expr("video_muxed", "2160p").contains("height<=2160"));
+        assert_eq!(
+            build_media_format_expr("video_and_audio", "best"),
+            "bestvideo+bestaudio/best"
+        );
+    }
+
+    #[test]
+    fn build_audio_extract_args_maps_formats() {
+        let inp = Path::new("in.mp4");
+        let out = Path::new("out.mp3");
+        let mp3 = build_audio_extract_args(inp, out, "mp3");
+        assert!(mp3.contains(&"libmp3lame".to_string()));
+        assert!(mp3.contains(&"320k".to_string()));
+        let flac = build_audio_extract_args(inp, Path::new("out.flac"), "flac");
+        assert!(flac.contains(&"flac".to_string()));
+        let wav = build_audio_extract_args(inp, Path::new("out.wav"), "wav");
+        assert!(wav.contains(&"pcm_s16le".to_string()));
+        let m4a = build_audio_extract_args(inp, Path::new("out.m4a"), "m4a");
+        assert!(m4a.contains(&"aac".to_string()));
     }
 }

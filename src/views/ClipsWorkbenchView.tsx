@@ -1,14 +1,20 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckSquare,
+  Copy,
+  ExternalLink,
+  FileAudio,
   FolderOpen,
   Loader2,
+  Music,
   Play,
   Scissors,
   Sparkles,
   Square,
   Trash2,
+  Upload,
 } from "lucide-react";
+import { BiliUploadModal } from "../components/BiliUploadModal.tsx";
 import {
   analyzeReplayHighlights,
   exportClips,
@@ -21,8 +27,10 @@ import { useWorkbenchStore } from "../store/useWorkbenchStore.ts";
 import {
   formatBytes,
   formatSec,
+  formatSongTracklist,
   parseTimeText,
   previewClipFileName,
+  type AnalysisMode,
   type HighlightClip,
 } from "../types/app.ts";
 
@@ -38,13 +46,18 @@ export function ClipsWorkbenchView() {
   const updateHighlight = useAppStore((s) => s.updateHighlight);
   const removeHighlight = useAppStore((s) => s.removeHighlight);
   const applyExportResults = useAppStore((s) => s.applyExportResults);
+  const updateSettings = useAppStore((s) => s.updateSettings);
 
   const setActiveView = useWorkbenchStore((s) => s.setActiveView);
   const showToast = useWorkbenchStore((s) => s.showToast);
 
+  const [analysisMode, setAnalysisMode] = useState<AnalysisMode>(
+    settings.defaultAnalysisMode || "highlights",
+  );
   const [extraHint, setExtraHint] = useState("");
   const [analyzing, setAnalyzing] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [uploadClips, setUploadClips] = useState<HighlightClip[] | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const downloadedVideos = useMemo(
@@ -60,11 +73,21 @@ export function ClipsWorkbenchView() {
     return downloadedVideos[0] ?? null;
   }, [downloadedVideos, selectedClipBvid]);
 
+  useEffect(() => {
+    if (activeVideo?.analysisMode) {
+      setAnalysisMode(activeVideo.analysisMode);
+    }
+  }, [activeVideo?.bvid, activeVideo?.analysisMode]);
+
   const activeAiProg = activeVideo ? analysisProgress[activeVideo.bvid] : undefined;
   const activeClipProg = activeVideo ? clipProgress[activeVideo.bvid] : undefined;
   const selectedCount = activeVideo
     ? activeVideo.highlights.filter((c) => c.selected).length
     : 0;
+  const exportedSelectedClips = activeVideo
+    ? activeVideo.highlights.filter((c) => c.selected && Boolean(c.outputPath))
+    : [];
+  const isSongMode = analysisMode === "song_clips";
 
   const seekPreview = (sec: number) => {
     const el = videoRef.current;
@@ -79,7 +102,7 @@ export function ClipsWorkbenchView() {
       settings.ai.provider !== "antigravity_cli" &&
       !settings.ai.apiKey.trim()
     ) {
-      showToast("请先到「③ AI与下载设置」填写 AI API Key（或切换为反重力 CLI）", "warning");
+      showToast("请先到「④ AI与下载设置」填写 AI API Key（或切换为反重力 CLI）", "warning");
       setActiveView("settings");
       return;
     }
@@ -93,9 +116,15 @@ export function ClipsWorkbenchView() {
         durationSec: activeVideo.durationSec,
         settings,
         extraHint,
+        analysisMode,
       });
-      setVideoHighlights(activeVideo.bvid, highlights);
-      showToast(`AI 已挑出 ${highlights.length} 个精彩片段`, "success");
+      setVideoHighlights(activeVideo.bvid, highlights, analysisMode);
+      showToast(
+        isSongMode
+          ? `AI 已识别出 ${highlights.length} 首歌曲`
+          : `AI 已挑出 ${highlights.length} 个精彩片段`,
+        "success",
+      );
     } catch (err) {
       showToast(`分析失败：${String(err)}`, "error");
     } finally {
@@ -109,9 +138,13 @@ export function ClipsWorkbenchView() {
       ? [{ ...singleClip, selected: true }]
       : activeVideo.highlights;
     if (!targets.some((c) => c.selected)) {
-      showToast("请先勾选要导出的精彩片段", "warning");
+      showToast("请先勾选要导出的片段", "warning");
       return;
     }
+    const wantMp3 =
+      isSongMode || targets.some((c) => c.clipKind === "song")
+        ? Boolean(settings.exportSongMp3)
+        : false;
     setExporting(true);
     try {
       const results = await exportClips({
@@ -121,13 +154,30 @@ export function ClipsWorkbenchView() {
         clips: targets,
         settings,
         indexOffset,
+        exportMp3: wantMp3,
       });
       applyExportResults(activeVideo.bvid, results);
-      showToast(`已成功剪出 ${results.length} 个无损切片`, "success");
+      showToast(
+        wantMp3
+          ? `已成功导出 ${results.length} 个切片及 MP3 纯音频`
+          : `已成功剪出 ${results.length} 个无损切片`,
+        "success",
+      );
     } catch (err) {
       showToast(`切片失败：${String(err)}`, "error");
     } finally {
       setExporting(false);
+    }
+  };
+
+  const handleCopyTracklist = async () => {
+    if (!activeVideo || activeVideo.highlights.length === 0) return;
+    const text = formatSongTracklist(activeVideo.highlights);
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast("已复制 B站时间轴歌单到剪贴板", "success");
+    } catch {
+      showToast("复制失败，请检查剪贴板权限", "error");
     }
   };
 
@@ -306,17 +356,67 @@ export function ClipsWorkbenchView() {
                       </span>
                     </div>
 
-                    <div className="mt-3">
+                    {/* Mode Switcher */}
+                    <div
+                      className="mt-3 inline-flex rounded-lg border p-0.5"
+                      style={{
+                        backgroundColor: "var(--bg-pill-track)",
+                        borderColor: "var(--border-subtle)",
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setAnalysisMode("highlights")}
+                        className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11.5px] font-medium transition"
+                        style={{
+                          backgroundColor: !isSongMode
+                            ? "var(--bg-panel)"
+                            : "transparent",
+                          color: !isSongMode
+                            ? "var(--accent-text-active)"
+                            : "var(--text-secondary)",
+                          boxShadow: !isSongMode ? "var(--shadow-sm)" : "none",
+                        }}
+                      >
+                        <Sparkles className="h-3 w-3" />
+                        <span>精彩切片</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAnalysisMode("song_clips")}
+                        className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11.5px] font-medium transition"
+                        style={{
+                          backgroundColor: isSongMode
+                            ? "var(--bg-panel)"
+                            : "transparent",
+                          color: isSongMode
+                            ? "var(--violet)"
+                            : "var(--text-secondary)",
+                          boxShadow: isSongMode ? "var(--shadow-sm)" : "none",
+                        }}
+                      >
+                        <Music className="h-3 w-3" />
+                        <span>直播歌切</span>
+                      </button>
+                    </div>
+
+                    <div className="mt-2.5">
                       <label
                         className="mb-1 block text-[11.5px] font-medium"
                         style={{ color: "var(--text-secondary)" }}
                       >
-                        本场 AI 挑选补充要求（可选）
+                        {isSongMode
+                          ? "本场歌切补充说明（可选）"
+                          : "本场 AI 挑选补充要求（可选）"}
                       </label>
                       <textarea
                         rows={2}
                         className="wb-textarea text-[12px]"
-                        placeholder="例如：重点挑出笑场、高能反杀或金句互动，每段 30~90 秒"
+                        placeholder={
+                          isSongMode
+                            ? "例如：包含日文歌/吉他弹唱，留意右上角点歌单字幕（已启用 5 分钟宽重叠防截断）"
+                            : "例如：重点挑出笑场、高能反杀或金句互动，每段 30~90 秒"
+                        }
                         value={extraHint}
                         onChange={(e) => setExtraHint(e.target.value)}
                       />
@@ -324,6 +424,22 @@ export function ClipsWorkbenchView() {
                   </div>
 
                   <div className="space-y-2">
+                    {isSongMode && (
+                      <label className="flex cursor-pointer items-center gap-2 text-[11.5px]">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(settings.exportSongMp3)}
+                          onChange={(e) =>
+                            updateSettings({ exportSongMp3: e.target.checked })
+                          }
+                          className="h-3.5 w-3.5 accent-violet-600"
+                        />
+                        <span style={{ color: "var(--text-secondary)" }}>
+                          导出歌切时同时生成 320k MP3 纯音频
+                        </span>
+                      </label>
+                    )}
+
                     <div className="flex flex-wrap items-center gap-2">
                       <button
                         type="button"
@@ -333,11 +449,19 @@ export function ClipsWorkbenchView() {
                       >
                         {analyzing ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : isSongMode ? (
+                          <Music className="h-3.5 w-3.5" />
                         ) : (
                           <Sparkles className="h-3.5 w-3.5" />
                         )}
                         <span>
-                          {analyzing ? "AI 正在看片…" : "AI 挑选精彩片段"}
+                          {analyzing
+                            ? isSongMode
+                              ? "AI 正在识曲…"
+                              : "AI 正在看片…"
+                            : isSongMode
+                              ? "AI 识别全部歌曲"
+                              : "AI 挑选精彩片段"}
                         </span>
                       </button>
 
@@ -394,16 +518,41 @@ export function ClipsWorkbenchView() {
 
               {/* Highlights List */}
               <div className="space-y-2.5">
-                <div className="flex items-center justify-between px-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
                   <span
                     className="text-[12.5px] font-semibold"
                     style={{ color: "var(--text-primary)" }}
                   >
-                    精彩片段清单（{activeVideo.highlights.length}）
+                    {isSongMode
+                      ? `识别歌曲清单（${activeVideo.highlights.length}）`
+                      : `精彩片段清单（${activeVideo.highlights.length}）`}
                   </span>
-                  <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                    切片文件直接以「简短概括」命名，视频画面保持原片不动
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {activeVideo.highlights.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyTracklist()}
+                        className="wb-btn h-7 px-2.5 text-[11.5px]"
+                      >
+                        <Copy className="h-3 w-3" />
+                        <span>复制 B站时间轴歌单</span>
+                      </button>
+                    )}
+                    {exportedSelectedClips.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setUploadClips(exportedSelectedClips)}
+                        className="wb-btn wb-btn-primary h-7 px-2.5 text-[11.5px]"
+                      >
+                        <Upload className="h-3 w-3" />
+                        <span>
+                          {exportedSelectedClips.length > 1
+                            ? `合集投稿到 B站（${exportedSelectedClips.length}P）`
+                            : "投稿到 B站"}
+                        </span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {activeVideo.highlights.length === 0 ? (
@@ -460,11 +609,19 @@ export function ClipsWorkbenchView() {
                               <span
                                 className="rounded px-1.5 py-0.5 font-mono text-[11px] font-semibold"
                                 style={{
-                                  backgroundColor: "var(--accent-soft)",
-                                  color: "var(--accent-text-active)",
+                                  backgroundColor:
+                                    clip.clipKind === "song"
+                                      ? "var(--violet-soft)"
+                                      : "var(--accent-soft)",
+                                  color:
+                                    clip.clipKind === "song"
+                                      ? "var(--violet)"
+                                      : "var(--accent-text-active)",
                                 }}
                               >
-                                #{String(idx + 1).padStart(2, "0")}
+                                {clip.clipKind === "song"
+                                  ? `🎵 #${String(idx + 1).padStart(2, "0")}`
+                                  : `#${String(idx + 1).padStart(2, "0")}`}
                               </span>
                               <input
                                 className="wb-input min-w-[240px] flex-1 font-medium"
@@ -474,7 +631,11 @@ export function ClipsWorkbenchView() {
                                     summary: e.target.value,
                                   })
                                 }
-                                placeholder="输入简短概括（将作为切片文件名）"
+                                placeholder={
+                                  clip.clipKind === "song"
+                                    ? "输入歌名（将作为歌切文件名）"
+                                    : "输入简短概括（将作为切片文件名）"
+                                }
                               />
                               <span
                                 className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
@@ -485,6 +646,24 @@ export function ClipsWorkbenchView() {
                               >
                                 ★ {clip.score.toFixed(1)}
                               </span>
+                              {clip.uploadedBvid && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void openPathDefault(
+                                      `https://www.bilibili.com/video/${clip.uploadedBvid}`,
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10.5px] font-medium"
+                                  style={{
+                                    backgroundColor: "var(--success-soft)",
+                                    color: "var(--success)",
+                                  }}
+                                >
+                                  <span>已投 {clip.uploadedBvid}</span>
+                                  <ExternalLink className="h-2.5 w-2.5" />
+                                </button>
+                              )}
                             </div>
 
                             <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[11.5px]">
@@ -531,12 +710,25 @@ export function ClipsWorkbenchView() {
                               </span>
                             </div>
 
+                            {clip.lyricsSnippet && (
+                              <div
+                                className="rounded-md px-2 py-1 text-[11.5px]"
+                                style={{
+                                  backgroundColor: "var(--violet-soft)",
+                                  color: "var(--violet)",
+                                }}
+                              >
+                                识别歌词：{clip.lyricsSnippet}
+                              </div>
+                            )}
+
                             {clip.reason && (
                               <div
                                 className="text-[11.5px]"
                                 style={{ color: "var(--text-secondary)" }}
                               >
-                                理由：{clip.reason}
+                                {clip.clipKind === "song" ? "演唱说明：" : "理由："}
+                                {clip.reason}
                               </div>
                             )}
 
@@ -559,18 +751,45 @@ export function ClipsWorkbenchView() {
                                 <span>单独剪出</span>
                               </button>
                               {clip.outputPath && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void revealInExplorer(clip.outputPath!).catch(
+                                        (e) => showToast(String(e), "error"),
+                                      )
+                                    }
+                                    className="wb-btn h-7 px-2.5 text-[11.5px]"
+                                    style={{ color: "var(--success)" }}
+                                  >
+                                    <FolderOpen className="h-3 w-3" />
+                                    <span>定位 MP4</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setUploadClips([clip])}
+                                    className="wb-btn wb-btn-soft h-7 px-2.5 text-[11.5px]"
+                                  >
+                                    <Upload className="h-3 w-3" />
+                                    <span>
+                                      {clip.uploadedBvid ? "重新投稿" : "上传到 B站"}
+                                    </span>
+                                  </button>
+                                </>
+                              )}
+                              {clip.audioOutputPath && (
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    void revealInExplorer(clip.outputPath!).catch(
+                                    void revealInExplorer(clip.audioOutputPath!).catch(
                                       (e) => showToast(String(e), "error"),
                                     )
                                   }
                                   className="wb-btn h-7 px-2.5 text-[11.5px]"
-                                  style={{ color: "var(--success)" }}
+                                  style={{ color: "var(--violet)" }}
                                 >
-                                  <FolderOpen className="h-3 w-3" />
-                                  <span>已导出 · 定位文件</span>
+                                  <FileAudio className="h-3 w-3" />
+                                  <span>定位 MP3</span>
                                 </button>
                               )}
                               <button
@@ -595,6 +814,13 @@ export function ClipsWorkbenchView() {
           </div>
         )}
       </section>
+
+      <BiliUploadModal
+        open={Boolean(uploadClips && uploadClips.length > 0)}
+        video={activeVideo}
+        clips={uploadClips ?? []}
+        onClose={() => setUploadClips(null)}
+      />
     </div>
   );
 }

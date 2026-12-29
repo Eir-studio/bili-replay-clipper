@@ -27,15 +27,25 @@
 - **原画面无损切片 + 简短概括命名**：
   - 视频画面完全保持原片不动，**不加字幕、标题文字或特效**。
   - 默认 `ffmpeg -c copy` 极速无损剪切（可选精准帧重编码），自动以 `01_<简短概括>.mp4` 命名并防止重名覆盖。
+- **直播歌切模式（v1.2.0 新增）**：
+  - AI 结合音轨（人声/歌词/伴奏）与画面歌单字幕识别每一首完整演唱歌曲，采用 **5 分钟宽重叠分段**防止歌曲跨段被拦腰截断，且**不限条数**完整保留整场歌单。
+  - 展示识别到的代表性歌词便于人工核对歌名，支持一键 **复制 B站时间轴歌单** 与可选同步导出 **320k MP3 纯音频**。
+- **主动上传到 B站（v1.2.0 新增）**：
+  - 参考开源项目 [`biliup/biliup`](https://github.com/biliup/biliup) 的 Rust UPOS 分片上传与 Web 投稿协议，直接复用本软件已有的扫码登录 Cookie，无需二次登录。
+  - 支持自动测速选线、封面截帧预览与上传、单条切片或 **多P合集一键投稿**（自动填充转载出处与分P歌单）。
+- **视频与独立音轨下载 / 提取（v1.2.0 新增）**：
+  - 新增独立工作台 **「③ 视频与音轨下载」**，支持粘贴 B站 BV/链接或任意 `yt-dlp` 支持的视频链接，按需下载 **完整视频 (MP4) / 仅纯音轨 (M4A·MP3·FLAC·WAV) / 视频+独立音轨双文件 / 仅无声视频轨**。
+  - 支持对已下载录播或任意本地视频一键提取高质量音轨；仅在 B站域名链接携带登录 Cookie，保护账号安全。
 
 ## 安装与快速使用
 
-1. 前往 [Releases](https://github.com/Eir-studio/bili-replay-clipper/releases/latest) 下载 **`bili-replay-clipper_1.1.0_x64-setup.exe`**（推荐安装包）或便携版 `.zip`。
+1. 前往 [Releases](https://github.com/Eir-studio/bili-replay-clipper/releases/latest) 下载 **`bili-replay-clipper_1.2.0_x64-setup.exe`**（推荐安装包）或便携版 `.zip`。
 2. 双击安装并打开软件。
 3. 如顶部提示缺少 `yt-dlp` / `ffmpeg`，点击 **「一键自动下载缺失依赖」** 等待自动完成（仅首次需要）。
 4. 在左侧栏点击 **「扫码登录 B站账号」**，用哔哩哔哩 App 扫码登录。
-5. 在 **「③ AI与下载设置」** 填写你的 AI API Key（或使用本机已登录的反重力 CLI）。
-6. 添加 UP主 UID 或直播回放系列链接，点击 **「下载录播」** 或 **「一键下载并AI切片」**，完成后在 **「② 精彩切片」** 预览并一键导出。
+5. 在 **「④ AI与下载设置」** 填写你的 AI API Key（或使用本机已登录的反重力 CLI）。
+6. 添加 UP主 UID 或直播回放系列链接，点击 **「下载录播」** 或 **「一键下载并AI切片」**，完成后在 **「② 精彩切片」** 预览、切换「精彩切片 / 直播歌切」模式、一键导出或直接投稿到 B站。
+7. 如需单独下载视频或提取音轨，切换到 **「③ 视频与音轨下载」** 即可。
 
 > **隐私说明**：B站 Cookie、本地剪辑库配置、自动安装的依赖与下载的录播均保存在你自己的电脑上（`%LOCALAPPDATA%\bili-replay-clipper` 与 `Videos\B站录播智剪`），不会上传到任何第三方服务器。
 
@@ -60,6 +70,10 @@ npm run app:update
 # 一键打包签名 NSIS 安装包 + 生成 latest.json 并发布到 GitHub Releases
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/release-github.ps1 -Publish -Notes "更新说明"
 ```
+
+## 致谢
+
+- B站 UPOS 分片上传与 Web 投稿协议设计参考自开源项目 [biliup/biliup](https://github.com/biliup/biliup)。
 
 ## License
 

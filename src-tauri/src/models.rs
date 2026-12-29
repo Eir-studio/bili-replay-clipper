@@ -84,6 +84,20 @@ pub struct HighlightClip {
     pub selected: bool,
     pub output_path: Option<String>,
     pub exported_at: Option<String>,
+    #[serde(default = "default_clip_kind")]
+    pub clip_kind: String, // "highlight" | "song"
+    #[serde(default)]
+    pub lyrics_snippet: Option<String>,
+    #[serde(default)]
+    pub audio_output_path: Option<String>,
+    #[serde(default)]
+    pub uploaded_bvid: Option<String>,
+    #[serde(default)]
+    pub uploaded_at: Option<String>,
+}
+
+fn default_clip_kind() -> String {
+    "highlight".to_string()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -103,6 +117,8 @@ pub struct ReplayVideo {
     pub download_status: String, // "idle" | "downloading" | "downloaded" | "error" | "cancelled"
     pub error_msg: Option<String>,
     pub highlights: Vec<HighlightClip>,
+    #[serde(default)]
+    pub analysis_mode: Option<String>, // "highlights" | "song_clips"
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -145,6 +161,16 @@ pub struct AppSettings {
     pub clip_mode: String, // "copy" | "reencode"
     #[serde(default = "default_ai_concurrency")]
     pub ai_concurrency: usize,
+    #[serde(default = "default_analysis_mode")]
+    pub default_analysis_mode: String, // "highlights" | "song_clips"
+    #[serde(default)]
+    pub export_song_mp3: bool,
+    #[serde(default = "default_bili_upload_line")]
+    pub bili_upload_line: String, // "auto" | "bldsa" | "bda2" | "tx" | "alia"
+    #[serde(default = "default_bili_copyright")]
+    pub bili_default_copyright: u8, // 1 = 自制, 2 = 转载
+    #[serde(default = "default_bili_tid")]
+    pub bili_default_tid: u16,
     #[serde(default)]
     pub agy_path: String,
     pub ytdlp_path: String,
@@ -157,6 +183,22 @@ fn default_ai_concurrency() -> usize {
     4
 }
 
+fn default_analysis_mode() -> String {
+    "highlights".to_string()
+}
+
+fn default_bili_upload_line() -> String {
+    "auto".to_string()
+}
+
+fn default_bili_copyright() -> u8 {
+    2
+}
+
+fn default_bili_tid() -> u16 {
+    138
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         let (download_dir, clips_dir) = default_media_dirs();
@@ -167,6 +209,11 @@ impl Default for AppSettings {
             auto_analyze_and_clip: false,
             clip_mode: "copy".to_string(),
             ai_concurrency: default_ai_concurrency(),
+            default_analysis_mode: default_analysis_mode(),
+            export_song_mp3: false,
+            bili_upload_line: default_bili_upload_line(),
+            bili_default_copyright: default_bili_copyright(),
+            bili_default_tid: default_bili_tid(),
             agy_path: String::new(),
             ytdlp_path: String::new(),
             ffmpeg_path: String::new(),
@@ -182,6 +229,8 @@ pub struct AppLibraryState {
     pub accounts: Vec<BiliAccount>,
     pub videos: Vec<ReplayVideo>,
     pub settings: AppSettings,
+    #[serde(default)]
+    pub media_tasks: Vec<MediaDownloadTask>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -249,6 +298,149 @@ pub struct ClipExportItemResult {
     pub clip_id: String,
     pub output_path: String,
     pub exported_at: String,
+    #[serde(default)]
+    pub audio_output_path: Option<String>,
+}
+
+// === Bilibili Direct Uploader Models ===
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BiliPartitionChild {
+    pub id: u16,
+    pub name: String,
+    pub desc: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BiliPartition {
+    pub id: u16,
+    pub name: String,
+    pub children: Vec<BiliPartitionChild>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BiliUploadPartInput {
+    pub clip_id: Option<String>,
+    pub file_path: String,
+    pub part_title: String,
+    pub part_desc: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BiliUploadRequest {
+    pub task_id: String,
+    pub bvid_source: String,
+    pub title: String,
+    pub copyright: u8, // 1 = 自制, 2 = 转载
+    pub source: String,
+    pub tid: u16,
+    pub tag: String,
+    pub desc: String,
+    pub dynamic_text: String,
+    pub cover_path: Option<String>,
+    pub auto_cover: bool,
+    pub no_reprint: u8,
+    pub line: String, // "auto" | "bldsa" | "bda2" | "tx" | "alia"
+    pub parts: Vec<BiliUploadPartInput>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BiliUploadProgressEvent {
+    pub task_id: String,
+    pub stage: String, // "preparing" | "cover" | "uploading" | "merging" | "submitting" | "done" | "error" | "cancelled"
+    pub part_index: usize,
+    pub total_parts: usize,
+    pub percent: f64,
+    pub speed: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BiliUploadResult {
+    pub task_id: String,
+    pub bvid: String,
+    pub aid: u64,
+    pub url: String,
+    pub uploaded_at: String,
+    pub clip_ids: Vec<String>,
+}
+
+// === Video & Audio Track Downloader Models ===
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaProbeInfo {
+    pub url: String,
+    pub title: String,
+    pub uploader: String,
+    pub thumbnail: String,
+    pub duration_sec: u64,
+    pub duration_text: String,
+    pub extractor: String,
+    pub available_heights: Vec<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaDownloadRequest {
+    pub task_id: String,
+    pub input: String,
+    pub mode: String,         // "video_muxed" | "audio_only" | "video_and_audio" | "video_only"
+    pub quality: String,      // "best" | "2160p" | "1080p" | "720p"
+    pub audio_format: String, // "m4a" | "mp3" | "flac" | "wav"
+    pub output_dir: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaDownloadProgressEvent {
+    pub task_id: String,
+    pub percent: f64,
+    pub speed: String,
+    pub eta: String,
+    pub status: String, // "starting" | "downloading" | "extracting" | "merging" | "done" | "error" | "cancelled"
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaDownloadResult {
+    pub task_id: String,
+    pub title: String,
+    pub uploader: String,
+    pub thumbnail: String,
+    pub duration_sec: u64,
+    pub video_path: Option<String>,
+    pub audio_path: Option<String>,
+    pub video_size_bytes: Option<u64>,
+    pub audio_size_bytes: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaDownloadTask {
+    pub id: String,
+    pub input: String,
+    pub title: String,
+    pub uploader: String,
+    pub thumbnail: String,
+    pub duration_sec: u64,
+    pub mode: String,
+    pub quality: String,
+    pub audio_format: String,
+    pub status: String, // "downloading" | "done" | "error" | "cancelled"
+    pub video_path: Option<String>,
+    pub audio_path: Option<String>,
+    pub video_size_bytes: Option<u64>,
+    pub audio_size_bytes: Option<u64>,
+    pub error_msg: Option<String>,
+    pub created_at: String,
 }
 
 pub fn now_iso() -> String {

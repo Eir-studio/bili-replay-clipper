@@ -32,13 +32,19 @@ export const WORKBENCH_VIEWS: WorkbenchViewDef[] = [
     id: "clips",
     label: "② 精彩切片",
     shortcut: "2",
-    description: "直接交由 AI 挑选精彩片段，按简短概括命名无损切出",
+    description: "AI 精彩切片 / 直播歌切、歌单与 MP3 导出、一键投稿 B站",
+  },
+  {
+    id: "media_download",
+    label: "③ 视频与音轨下载",
+    shortcut: "3",
+    description: "按链接下载完整视频、纯音轨或分离双文件，支持本地视频提取音轨",
   },
   {
     id: "settings",
-    label: "③ AI与下载设置",
-    shortcut: "3",
-    description: "配置 AI 模型、下载与切片输出目录及本地工具环境",
+    label: "④ AI与下载设置",
+    shortcut: "4",
+    description: "配置 AI 模型、歌切/投稿默认参数、输出目录与本地工具环境",
   },
 ];
 
@@ -52,16 +58,16 @@ export const HOME_PRESETS: HomePresetDef[] = [
   },
   {
     id: "preset-clips",
-    name: "查看录播与精彩切片",
-    subtitle: "AI 挑片段 · 原画面无损剪辑命名",
+    name: "精彩切片 / 直播歌切",
+    subtitle: "AI 识曲切歌 · 歌单导出 · 投稿 B站",
     targetView: "clips",
     dots: ["#7c3aed", "#2563eb", "#059669"],
   },
   {
-    id: "preset-settings",
-    name: "配置 AI 模型参数",
-    subtitle: "Gemini 视频直传 · OpenAI 兼容多模态",
-    targetView: "settings",
+    id: "preset-media",
+    name: "视频与独立音轨下载",
+    subtitle: "MP4 视频 / M4A·MP3·FLAC·WAV 音轨提取",
+    targetView: "media_download",
     dots: ["#059669", "#0284c7", "#d97706"],
   },
 ];

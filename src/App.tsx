@@ -41,12 +41,15 @@ import {
   subscribeAnalysisProgress,
   subscribeClipProgress,
   subscribeDownloadProgress,
+  subscribeMediaDownloadProgress,
+  subscribeUploadProgress,
 } from "./io/tauriApi.ts";
 import { useAppStore } from "./store/useAppStore.ts";
 import { useWorkbenchStore } from "./store/useWorkbenchStore.ts";
 import type { AppLibraryState } from "./types/app.ts";
 import { AccountsReplaysView } from "./views/AccountsReplaysView.tsx";
 import { ClipsWorkbenchView } from "./views/ClipsWorkbenchView.tsx";
+import { MediaDownloaderView } from "./views/MediaDownloaderView.tsx";
 import { SettingsView } from "./views/SettingsView.tsx";
 
 export function App() {
@@ -69,6 +72,8 @@ export function App() {
   const onDownloadProgress = useAppStore((s) => s.onDownloadProgress);
   const onAnalysisProgress = useAppStore((s) => s.onAnalysisProgress);
   const onClipProgress = useAppStore((s) => s.onClipProgress);
+  const onUploadProgress = useAppStore((s) => s.onUploadProgress);
+  const onMediaDownloadProgress = useAppStore((s) => s.onMediaDownloadProgress);
   const exportLibrarySnapshot = useAppStore((s) => s.exportLibrarySnapshot);
   const setQrModalOpen = useAppStore((s) => s.setQrModalOpen);
 
@@ -98,7 +103,7 @@ export function App() {
   );
   const [pendingHotUpdate, setPendingHotUpdate] =
     useState<FrontendHotUpdatePayload | null>(null);
-  const [appVersion, setAppVersion] = useState<string>("1.1.0");
+  const [appVersion, setAppVersion] = useState<string>("1.2.0");
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -176,6 +181,8 @@ export function App() {
     let unsubDownload: (() => void) | null = null;
     let unsubAnalysis: (() => void) | null = null;
     let unsubClip: (() => void) | null = null;
+    let unsubUpload: (() => void) | null = null;
+    let unsubMedia: (() => void) | null = null;
 
     subscribeDownloadProgress(onDownloadProgress).then((fn) => {
       unsubDownload = fn;
@@ -186,13 +193,27 @@ export function App() {
     subscribeClipProgress(onClipProgress).then((fn) => {
       unsubClip = fn;
     });
+    subscribeUploadProgress(onUploadProgress).then((fn) => {
+      unsubUpload = fn;
+    });
+    subscribeMediaDownloadProgress(onMediaDownloadProgress).then((fn) => {
+      unsubMedia = fn;
+    });
 
     return () => {
       if (unsubDownload) unsubDownload();
       if (unsubAnalysis) unsubAnalysis();
       if (unsubClip) unsubClip();
+      if (unsubUpload) unsubUpload();
+      if (unsubMedia) unsubMedia();
     };
-  }, [onAnalysisProgress, onClipProgress, onDownloadProgress]);
+  }, [
+    onAnalysisProgress,
+    onClipProgress,
+    onDownloadProgress,
+    onMediaDownloadProgress,
+    onUploadProgress,
+  ]);
 
   // Track visited views for Keep-Alive lazy mounting
   useEffect(() => {
@@ -462,6 +483,8 @@ export function App() {
         return <AccountsReplaysView />;
       case "clips":
         return <ClipsWorkbenchView />;
+      case "media_download":
+        return <MediaDownloaderView />;
       case "settings":
         return <SettingsView />;
       default:
@@ -574,7 +597,7 @@ export function App() {
             </div>
             <div className="space-y-2 text-[12px]">
               {[
-                { key: "1 / 2 / 3", label: "切换顶部视图标签" },
+                { key: "1 / 2 / 3 / 4", label: "切换顶部视图标签" },
                 { key: "Ctrl + S", label: "导出备份剪辑库 JSON" },
                 { key: "Ctrl + Shift + R", label: "保留状态热重载界面" },
                 { key: "Esc", label: "关闭弹窗 / 欢迎主页" },

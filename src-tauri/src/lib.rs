@@ -1,4 +1,5 @@
 mod ai_analyzer;
+mod bili_uploader;
 mod bilibili;
 mod clipper;
 mod downloader;
@@ -8,8 +9,9 @@ use downloader::DownloadManager;
 use models::{
     atomic_write_file, default_media_dirs, load_library, parse_account_input,
     parse_bvid_from_input, save_library, AiConfig, AppLibraryState, AppSettings, BiliAccount,
-    BiliAuthInfo, BiliCollection, ClipExportItemResult, DownloadResult, EnvToolStatus,
-    HighlightClip, QrGenerateResult, QrPollResult, ReplayVideo,
+    BiliAuthInfo, BiliCollection, BiliPartition, BiliUploadRequest, BiliUploadResult,
+    ClipExportItemResult, DownloadResult, EnvToolStatus, HighlightClip, MediaDownloadRequest,
+    MediaDownloadResult, MediaProbeInfo, QrGenerateResult, QrPollResult, ReplayVideo,
 };
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
@@ -578,6 +580,7 @@ async fn analyze_replay_highlights(
     duration_sec: u64,
     settings: AppSettings,
     extra_hint: String,
+    analysis_mode: Option<String>,
 ) -> Result<Vec<HighlightClip>, String> {
     ai_analyzer::analyze_replay_highlights(
         &app,
@@ -588,6 +591,7 @@ async fn analyze_replay_highlights(
         duration_sec,
         settings,
         extra_hint,
+        analysis_mode.unwrap_or_else(|| "highlights".to_string()),
     )
     .await
 }
@@ -601,6 +605,7 @@ async fn export_clips(
     clips: Vec<HighlightClip>,
     settings: AppSettings,
     index_offset: Option<usize>,
+    export_mp3: Option<bool>,
 ) -> Result<Vec<ClipExportItemResult>, String> {
     clipper::export_clips(
         &app,
@@ -610,6 +615,72 @@ async fn export_clips(
         clips,
         settings,
         index_offset,
+        export_mp3.unwrap_or(false),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn bili_fetch_upload_partitions() -> Result<Vec<BiliPartition>, String> {
+    bili_uploader::fetch_upload_partitions().await
+}
+
+#[tauri::command]
+async fn bili_extract_clip_cover(
+    video_path: String,
+    settings: AppSettings,
+) -> Result<String, String> {
+    bili_uploader::extract_clip_cover(&video_path, &settings).await
+}
+
+#[tauri::command]
+async fn bili_upload_video(
+    app: AppHandle,
+    manager: State<'_, bili_uploader::UploadManager>,
+    request: BiliUploadRequest,
+    settings: AppSettings,
+) -> Result<BiliUploadResult, String> {
+    bili_uploader::upload_video_to_bilibili(&app, &manager, request, settings).await
+}
+
+#[tauri::command]
+fn bili_cancel_upload(
+    manager: State<'_, bili_uploader::UploadManager>,
+    task_id: String,
+) -> bool {
+    manager.cancel(&task_id)
+}
+
+#[tauri::command]
+async fn media_probe_url(
+    input: String,
+    settings: AppSettings,
+) -> Result<MediaProbeInfo, String> {
+    downloader::probe_media_url(&input, &settings).await
+}
+
+#[tauri::command]
+async fn download_media_asset(
+    app: AppHandle,
+    manager: State<'_, DownloadManager>,
+    request: MediaDownloadRequest,
+    settings: AppSettings,
+) -> Result<MediaDownloadResult, String> {
+    downloader::download_media_asset(&app, &manager, request, settings).await
+}
+
+#[tauri::command]
+async fn extract_local_audio_track(
+    video_path: String,
+    audio_format: String,
+    output_dir: Option<String>,
+    settings: AppSettings,
+) -> Result<String, String> {
+    downloader::extract_local_audio_track(
+        &video_path,
+        &audio_format,
+        output_dir.as_deref(),
+        &settings,
     )
     .await
 }
@@ -635,6 +706,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(hot_state)
         .manage(DownloadManager::default())
+        .manage(bili_uploader::UploadManager::default())
         .setup(move |app| {
             if let Some(dist_dir) = setup_dist.clone() {
                 use tauri::Manager;
@@ -668,6 +740,13 @@ pub fn run() {
             test_ai_connection,
             analyze_replay_highlights,
             export_clips,
+            bili_fetch_upload_partitions,
+            bili_extract_clip_cover,
+            bili_upload_video,
+            bili_cancel_upload,
+            media_probe_url,
+            download_media_asset,
+            extract_local_audio_track,
         ])
         .run(context)
         .expect("error while running B站录播智剪");

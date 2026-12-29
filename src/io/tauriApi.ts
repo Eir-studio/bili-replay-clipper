@@ -3,18 +3,28 @@ import { listen } from "@tauri-apps/api/event";
 import { isTauriRuntime } from "./hotUpdate.ts";
 import type {
   AiConfig,
+  AnalysisMode,
   AnalysisProgressEvent,
   AppLibraryState,
   AppSettings,
+  AudioTrackFormat,
   BiliAccount,
   BiliAuthInfo,
   BiliCollection,
+  BiliPartition,
+  BiliUploadProgressEvent,
+  BiliUploadRequest,
+  BiliUploadResult,
   ClipExportItemResult,
   ClipProgressEvent,
   DownloadProgressEvent,
   DownloadResult,
   EnvToolStatus,
   HighlightClip,
+  MediaDownloadProgressEvent,
+  MediaDownloadRequest,
+  MediaDownloadResult,
+  MediaProbeInfo,
   QrGenerateResult,
   QrPollResult,
   ReplayVideo,
@@ -182,6 +192,7 @@ export async function analyzeReplayHighlights(params: {
   durationSec: number;
   settings: AppSettings;
   extraHint: string;
+  analysisMode?: AnalysisMode;
 }): Promise<HighlightClip[]> {
   assertTauri();
   return invoke<HighlightClip[]>("analyze_replay_highlights", params);
@@ -194,9 +205,83 @@ export async function exportClips(params: {
   clips: HighlightClip[];
   settings: AppSettings;
   indexOffset?: number;
+  exportMp3?: boolean;
 }): Promise<ClipExportItemResult[]> {
   assertTauri();
   return invoke<ClipExportItemResult[]>("export_clips", params);
+}
+
+export async function biliFetchUploadPartitions(): Promise<BiliPartition[]> {
+  assertTauri();
+  return invoke<BiliPartition[]>("bili_fetch_upload_partitions");
+}
+
+export async function biliExtractClipCover(
+  videoPath: string,
+  settings: AppSettings,
+): Promise<string> {
+  assertTauri();
+  return invoke<string>("bili_extract_clip_cover", { videoPath, settings });
+}
+
+export async function biliUploadVideo(
+  request: BiliUploadRequest,
+  settings: AppSettings,
+): Promise<BiliUploadResult> {
+  assertTauri();
+  return invoke<BiliUploadResult>("bili_upload_video", { request, settings });
+}
+
+export async function biliCancelUpload(taskId: string): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("bili_cancel_upload", { taskId });
+}
+
+export async function mediaProbeUrl(
+  input: string,
+  settings: AppSettings,
+): Promise<MediaProbeInfo> {
+  assertTauri();
+  return invoke<MediaProbeInfo>("media_probe_url", { input, settings });
+}
+
+export async function downloadMediaAsset(
+  request: MediaDownloadRequest,
+  settings: AppSettings,
+): Promise<MediaDownloadResult> {
+  assertTauri();
+  return invoke<MediaDownloadResult>("download_media_asset", {
+    request,
+    settings,
+  });
+}
+
+export async function extractLocalAudioTrack(params: {
+  videoPath: string;
+  audioFormat: AudioTrackFormat;
+  outputDir?: string;
+  settings: AppSettings;
+}): Promise<string> {
+  assertTauri();
+  return invoke<string>("extract_local_audio_track", params);
+}
+
+export async function subscribeUploadProgress(
+  handler: (ev: BiliUploadProgressEvent) => void,
+): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<BiliUploadProgressEvent>("bili-upload-progress", (e) =>
+    handler(e.payload),
+  );
+}
+
+export async function subscribeMediaDownloadProgress(
+  handler: (ev: MediaDownloadProgressEvent) => void,
+): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<MediaDownloadProgressEvent>("media-download-progress", (e) =>
+    handler(e.payload),
+  );
 }
 
 export async function subscribeDownloadProgress(

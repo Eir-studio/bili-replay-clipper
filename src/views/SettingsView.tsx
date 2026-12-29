@@ -20,7 +20,11 @@ import {
 } from "../io/tauriApi.ts";
 import { useAppStore } from "../store/useAppStore.ts";
 import { useWorkbenchStore } from "../store/useWorkbenchStore.ts";
-import type { ToolInstallProgressEvent } from "../types/app.ts";
+import type {
+  AnalysisMode,
+  BiliUploadLine,
+  ToolInstallProgressEvent,
+} from "../types/app.ts";
 
 export function SettingsView() {
   const settings = useAppStore((s) => s.settings);
@@ -599,9 +603,43 @@ export function SettingsView() {
                   <option value="reencode">精准帧重编码（边界更精确）</option>
                 </select>
               </div>
+              <div>
+                <label
+                  className="mb-1 block text-[12px] font-medium"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  默认 AI 分析模式
+                </label>
+                <select
+                  className="wb-select h-8 w-full"
+                  value={settings.defaultAnalysisMode || "highlights"}
+                  onChange={(e) =>
+                    updateSettings({
+                      defaultAnalysisMode: e.target.value as AnalysisMode,
+                    })
+                  }
+                >
+                  <option value="highlights">精彩切片（按高光与评分精选）</option>
+                  <option value="song_clips">直播歌切（识曲/歌词，5 分钟防跨段截断）</option>
+                </select>
+              </div>
             </div>
 
             <label className="flex cursor-pointer items-center gap-2.5 pt-1 text-[12.5px]">
+              <input
+                type="checkbox"
+                checked={Boolean(settings.exportSongMp3)}
+                onChange={(e) =>
+                  updateSettings({ exportSongMp3: e.target.checked })
+                }
+                className="h-4 w-4 accent-violet-600"
+              />
+              <span style={{ color: "var(--text-primary)" }}>
+                导出直播歌切时，同时生成 320k MP3 纯音频文件
+              </span>
+            </label>
+
+            <label className="flex cursor-pointer items-center gap-2.5 text-[12.5px]">
               <input
                 type="checkbox"
                 checked={settings.autoAnalyzeAndClip}
@@ -611,9 +649,72 @@ export function SettingsView() {
                 className="h-4 w-4 accent-blue-600"
               />
               <span style={{ color: "var(--text-primary)" }}>
-                每次下载录播完成后，自动交由 AI 挑选精彩片段并导出切片
+                每次下载录播完成后，自动交由 AI 分析并导出切片
               </span>
             </label>
+          </div>
+        </section>
+
+        {/* Bilibili Uploader Defaults */}
+        <section
+          className="rounded-xl border p-5"
+          style={{
+            backgroundColor: "var(--bg-panel)",
+            borderColor: "var(--border-subtle)",
+            boxShadow: "var(--shadow-sm)",
+          }}
+        >
+          <h2
+            className="mb-3.5 text-[14.5px] font-semibold"
+            style={{ color: "var(--text-primary)" }}
+          >
+            B站投稿默认设置
+          </h2>
+          <div className="grid gap-3.5 sm:grid-cols-2">
+            <div>
+              <label
+                className="mb-1 block text-[12px] font-medium"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                默认稿件类型
+              </label>
+              <select
+                className="wb-select h-8 w-full"
+                value={settings.biliDefaultCopyright ?? 2}
+                onChange={(e) =>
+                  updateSettings({
+                    biliDefaultCopyright: Number(e.target.value) === 1 ? 1 : 2,
+                  })
+                }
+              >
+                <option value={2}>转载（推荐切片/歌切，自动填原录播链接）</option>
+                <option value={1}>自制</option>
+              </select>
+            </div>
+
+            <div>
+              <label
+                className="mb-1 block text-[12px] font-medium"
+                style={{ color: "var(--text-secondary)" }}
+              >
+                默认 UPOS 上传线路
+              </label>
+              <select
+                className="wb-select h-8 w-full"
+                value={settings.biliUploadLine || "auto"}
+                onChange={(e) =>
+                  updateSettings({
+                    biliUploadLine: e.target.value as BiliUploadLine,
+                  })
+                }
+              >
+                <option value="auto">自动测速选择最快线路（推荐）</option>
+                <option value="bldsa">bldsa（B站自建）</option>
+                <option value="bda2">bda2（百度云）</option>
+                <option value="tx">tx（腾讯云）</option>
+                <option value="alia">alia（阿里云海外）</option>
+              </select>
+            </div>
           </div>
         </section>
 

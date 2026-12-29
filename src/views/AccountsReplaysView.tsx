@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Download,
+  FileAudio,
   FolderOpen,
   Link2,
   Loader2,
   LogOut,
+  Music,
   Plus,
   QrCode,
   RefreshCw,
@@ -24,6 +26,7 @@ import {
   cancelDownload,
   downloadReplay,
   exportClips,
+  extractLocalAudioTrack,
   installMissingTools,
   revealInExplorer,
   subscribeToolsInstallProgress,
@@ -33,6 +36,7 @@ import { useWorkbenchStore } from "../store/useWorkbenchStore.ts";
 import {
   formatBytes,
   formatPubDate,
+  type AnalysisMode,
   type BiliAccount,
   type ReplayVideo,
   type ToolInstallProgressEvent,
@@ -80,6 +84,10 @@ export function AccountsReplaysView() {
   const [installProg, setInstallProg] = useState<ToolInstallProgressEvent | null>(
     null,
   );
+  const [analysisMode, setAnalysisMode] = useState<AnalysisMode>(
+    settings.defaultAnalysisMode || "highlights",
+  );
+  const [extractingBvid, setExtractingBvid] = useState<string | null>(null);
 
   useEffect(() => {
     let unsub: (() => void) | null = null;
@@ -291,10 +299,11 @@ export function AccountsReplaysView() {
       settings.ai.provider !== "antigravity_cli" &&
       !settings.ai.apiKey.trim()
     ) {
-      showToast("尚未配置 AI API Key，请先到「③ AI与下载设置」填写或切换为反重力 CLI", "warning");
+      showToast("尚未配置 AI API Key，请先到「④ AI与下载设置」填写或切换为反重力 CLI", "warning");
       setActiveView("settings");
       return;
     }
+    const isSong = analysisMode === "song_clips";
     try {
       const highlights = await analyzeReplayHighlights({
         videoPath: localPath,
@@ -304,10 +313,16 @@ export function AccountsReplaysView() {
         durationSec,
         settings,
         extraHint: "",
+        analysisMode,
       });
-      setVideoHighlights(video.bvid, highlights);
+      setVideoHighlights(video.bvid, highlights, analysisMode);
       setSelectedClipBvid(video.bvid);
-      showToast(`AI 已挑出 ${highlights.length} 个精彩片段`, "success");
+      showToast(
+        isSong
+          ? `AI 已识别出 ${highlights.length} 首歌曲`
+          : `AI 已挑出 ${highlights.length} 个精彩片段`,
+        "success",
+      );
 
       if (autoExport && highlights.length > 0) {
         const exported = await exportClips({
@@ -316,6 +331,7 @@ export function AccountsReplaysView() {
           uploaderName: video.uploaderName || "UP主",
           clips: highlights,
           settings,
+          exportMp3: isSong && Boolean(settings.exportSongMp3),
         });
         applyExportResults(video.bvid, exported);
         showToast(`已完成 ${exported.length} 个切片导出`, "success");
@@ -323,6 +339,24 @@ export function AccountsReplaysView() {
       setActiveView("clips");
     } catch (err) {
       showToast(`AI 分析/切片失败：${String(err)}`, "error");
+    }
+  };
+
+  const handleExtractAudioFromReplay = async (video: ReplayVideo) => {
+    if (!video.localPath) return;
+    setExtractingBvid(video.bvid);
+    try {
+      const outPath = await extractLocalAudioTrack({
+        videoPath: video.localPath,
+        audioFormat: "mp3",
+        settings,
+      });
+      showToast("音轨已提取为 MP3，正在定位文件", "success");
+      await revealInExplorer(outPath);
+    } catch (err) {
+      showToast(`提取音轨失败：${String(err)}`, "error");
+    } finally {
+      setExtractingBvid(null);
     }
   };
 
@@ -769,8 +803,49 @@ export function AccountsReplaysView() {
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
+              <div
+                className="inline-flex h-7 items-center rounded-md border p-0.5"
+                style={{
+                  backgroundColor: "var(--bg-pill-track)",
+                  borderColor: "var(--border-subtle)",
+                }}
+                title="一键AI切片使用的分析模式"
+              >
+                <button
+                  type="button"
+                  onClick={() => setAnalysisMode("highlights")}
+                  className="inline-flex h-full items-center gap-1 rounded px-2 text-[11px] font-medium"
+                  style={{
+                    backgroundColor:
+                      analysisMode === "highlights" ? "var(--bg-panel)" : "transparent",
+                    color:
+                      analysisMode === "highlights"
+                        ? "var(--accent-text-active)"
+                        : "var(--text-secondary)",
+                  }}
+                >
+                  <Sparkles className="h-3 w-3" />
+                  <span>精彩</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAnalysisMode("song_clips")}
+                  className="inline-flex h-full items-center gap-1 rounded px-2 text-[11px] font-medium"
+                  style={{
+                    backgroundColor:
+                      analysisMode === "song_clips" ? "var(--bg-panel)" : "transparent",
+                    color:
+                      analysisMode === "song_clips"
+                        ? "var(--violet)"
+                        : "var(--text-secondary)",
+                  }}
+                >
+                  <Music className="h-3 w-3" />
+                  <span>歌切</span>
+                </button>
+              </div>
               <input
-                className="wb-input h-7 w-40 text-[12px]"
+                className="wb-input h-7 w-36 text-[12px]"
                 placeholder="本地搜索标题/BV…"
                 value={searchFilter}
                 onChange={(e) => setSearchFilter(e.target.value)}
@@ -1011,8 +1086,16 @@ export function AccountsReplaysView() {
                               }
                               className="wb-btn wb-btn-primary h-7 px-3 text-[11.5px]"
                             >
-                              <Sparkles className="h-3.5 w-3.5" />
-                              <span>AI 挑精彩片段</span>
+                              {analysisMode === "song_clips" ? (
+                                <Music className="h-3.5 w-3.5" />
+                              ) : (
+                                <Sparkles className="h-3.5 w-3.5" />
+                              )}
+                              <span>
+                                {analysisMode === "song_clips"
+                                  ? "AI 直播歌切"
+                                  : "AI 挑精彩片段"}
+                              </span>
                             </button>
                             <button
                               type="button"
@@ -1024,6 +1107,19 @@ export function AccountsReplaysView() {
                             >
                               <Scissors className="h-3.5 w-3.5" />
                               <span>进入切片页</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={extractingBvid === video.bvid}
+                              onClick={() => void handleExtractAudioFromReplay(video)}
+                              className="wb-btn h-7 px-2.5 text-[11.5px]"
+                            >
+                              {extractingBvid === video.bvid ? (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                              ) : (
+                                <FileAudio className="h-3.5 w-3.5" />
+                              )}
+                              <span>提取音轨</span>
                             </button>
                             <button
                               type="button"
