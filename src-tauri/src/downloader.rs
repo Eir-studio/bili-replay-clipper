@@ -1,13 +1,17 @@
 use crate::bilibili::active_cookies_file;
 use crate::models::{
-    sanitize_filename, AppSettings, DownloadProgressEvent, DownloadResult, EnvToolStatus,
+    managed_bin_dir, sanitize_filename, AppSettings, DownloadProgressEvent, DownloadResult,
+    EnvToolStatus, ToolInstallProgressEvent,
 };
+use reqwest::Client;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
@@ -36,41 +40,247 @@ fn hidden_tokio_command(program: &str) -> Command {
     cmd
 }
 
+pub fn resolve_binary_in_dir(dir: &Path, default_name: &str) -> Option<String> {
+    let candidates: Vec<String> = if cfg!(target_os = "windows") {
+        let lower = default_name.to_lowercase();
+        if lower.ends_with(".exe") || lower.ends_with(".cmd") || lower.ends_with(".bat") {
+            vec![default_name.to_string()]
+        } else {
+            vec![
+                format!("{}.exe", default_name),
+                format!("{}.cmd", default_name),
+                format!("{}.bat", default_name),
+                default_name.to_string(),
+            ]
+        }
+    } else {
+        vec![default_name.to_string()]
+    };
+    for file in &candidates {
+        let full = dir.join(file);
+        if full.is_file() {
+            return Some(full.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
 pub fn resolve_binary(configured: &str, default_name: &str) -> Option<String> {
     let trimmed = configured.trim();
     if !trimmed.is_empty() && Path::new(trimmed).is_file() {
         return Some(trimmed.to_string());
     }
-    if let Some(path_os) = std::env::var_os("PATH") {
-        let candidates: Vec<String> = if cfg!(target_os = "windows") {
-            let lower = default_name.to_lowercase();
-            if lower.ends_with(".exe") || lower.ends_with(".cmd") || lower.ends_with(".bat") {
-                vec![default_name.to_string()]
-            } else {
-                vec![
-                    format!("{}.exe", default_name),
-                    format!("{}.cmd", default_name),
-                    format!("{}.bat", default_name),
-                    default_name.to_string(),
-                ]
+    // 1. Check app-managed bin dir (%LOCALAPPDATA%\bili-replay-clipper\bin)
+    if let Some(found) = resolve_binary_in_dir(&managed_bin_dir(), default_name) {
+        return Some(found);
+    }
+    // 2. Check next to executable (<exe_dir>\bin and <exe_dir>)
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            if let Some(found) = resolve_binary_in_dir(&exe_dir.join("bin"), default_name) {
+                return Some(found);
             }
-        } else {
-            vec![default_name.to_string()]
-        };
-
+            if let Some(found) = resolve_binary_in_dir(exe_dir, default_name) {
+                return Some(found);
+            }
+        }
+    }
+    // 3. Check system PATH (UTF-16 safe on Windows)
+    if let Some(path_os) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_os) {
             if dir.as_os_str().is_empty() {
                 continue;
             }
-            for file in &candidates {
-                let full = dir.join(file);
-                if full.is_file() {
-                    return Some(full.to_string_lossy().to_string());
-                }
+            if let Some(found) = resolve_binary_in_dir(&dir, default_name) {
+                return Some(found);
             }
         }
     }
     None
+}
+
+async fn download_url_to_file_with_progress(
+    client: &Client,
+    url: &str,
+    dest: &Path,
+    app: &AppHandle,
+    tool: &str,
+    label: &str,
+) -> Result<(), String> {
+    let mut resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("下载 {} 失败: {}", label, e))?;
+    if !resp.status().is_success() {
+        return Err(format!("下载 {} 返回异常状态: {}", label, resp.status()));
+    }
+    let total = resp.content_length().unwrap_or(0);
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {}", e))?;
+    }
+    let tmp_path = dest.with_extension("tmp");
+    let mut file = fs::File::create(&tmp_path).map_err(|e| format!("创建临时文件失败: {}", e))?;
+    let mut downloaded: u64 = 0;
+    let mut last_pct: f64 = -1.0;
+
+    while let Some(chunk) = resp.chunk().await.map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!("读取 {} 下载流失败: {}", label, e)
+    })? {
+        file.write_all(&chunk).map_err(|e| {
+            let _ = fs::remove_file(&tmp_path);
+            format!("写入 {} 失败: {}", label, e)
+        })?;
+        downloaded += chunk.len() as u64;
+        if total > 0 {
+            let pct = (downloaded as f64 / total as f64) * 100.0;
+            if pct - last_pct >= 1.5 || downloaded == total {
+                last_pct = pct;
+                let _ = app.emit(
+                    "tools-install-progress",
+                    ToolInstallProgressEvent {
+                        tool: tool.to_string(),
+                        stage: "downloading".to_string(),
+                        percent: pct.clamp(0.0, 100.0),
+                        message: format!(
+                            "正在下载 {}（{:.1} / {:.1} MB）…",
+                            label,
+                            downloaded as f64 / 1024.0 / 1024.0,
+                            total as f64 / 1024.0 / 1024.0
+                        ),
+                    },
+                );
+            }
+        }
+    }
+    file.sync_all().map_err(|e| format!("同步 {} 失败: {}", label, e))?;
+    drop(file);
+    let _ = fs::remove_file(dest);
+    fs::rename(&tmp_path, dest).map_err(|e| format!("保存 {} 失败: {}", label, e))?;
+    Ok(())
+}
+
+fn extract_ffmpeg_binaries_from_zip(zip_path: &Path, bin_dir: &Path) -> Result<(), String> {
+    let file = fs::File::open(zip_path).map_err(|e| format!("打开 ffmpeg 压缩包失败: {}", e))?;
+    let mut archive =
+        zip::ZipArchive::new(file).map_err(|e| format!("解析 ffmpeg 压缩包失败: {}", e))?;
+    let mut extracted = 0usize;
+
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("读取压缩包条目失败: {}", e))?;
+        let name = entry.name().replace('\\', "/");
+        if name.ends_with("/bin/ffmpeg.exe") || name == "ffmpeg.exe" {
+            let out_path = bin_dir.join("ffmpeg.exe");
+            let mut out =
+                fs::File::create(&out_path).map_err(|e| format!("写入 ffmpeg.exe 失败: {}", e))?;
+            std::io::copy(&mut entry, &mut out)
+                .map_err(|e| format!("解压 ffmpeg.exe 失败: {}", e))?;
+            extracted += 1;
+        } else if name.ends_with("/bin/ffprobe.exe") || name == "ffprobe.exe" {
+            let out_path = bin_dir.join("ffprobe.exe");
+            let mut out =
+                fs::File::create(&out_path).map_err(|e| format!("写入 ffprobe.exe 失败: {}", e))?;
+            std::io::copy(&mut entry, &mut out)
+                .map_err(|e| format!("解压 ffprobe.exe 失败: {}", e))?;
+            extracted += 1;
+        }
+        if extracted >= 2 {
+            break;
+        }
+    }
+    if extracted == 0 {
+        return Err("压缩包中未找到 ffmpeg.exe / ffprobe.exe".to_string());
+    }
+    Ok(())
+}
+
+pub async fn install_missing_tools(
+    app: &AppHandle,
+    settings: &AppSettings,
+) -> Result<Vec<EnvToolStatus>, String> {
+    let bin_dir = managed_bin_dir();
+    fs::create_dir_all(&bin_dir).map_err(|e| format!("创建依赖目录失败: {}", e))?;
+    let client = Client::builder()
+        .timeout(Duration::from_secs(300))
+        .user_agent("bili-replay-clipper/1.1.0")
+        .build()
+        .map_err(|e| format!("初始化网络客户端失败: {}", e))?;
+
+    if resolve_binary(&settings.ytdlp_path, "yt-dlp").is_none() {
+        let dest = bin_dir.join("yt-dlp.exe");
+        download_url_to_file_with_progress(
+            &client,
+            "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe",
+            &dest,
+            app,
+            "yt-dlp",
+            "yt-dlp.exe",
+        )
+        .await?;
+    }
+
+    let need_ffmpeg = resolve_binary(&settings.ffmpeg_path, "ffmpeg").is_none()
+        || resolve_binary(&settings.ffprobe_path, "ffprobe").is_none();
+    if need_ffmpeg {
+        let tmp_zip = std::env::temp_dir().join("bili_clipper_ffmpeg_pkg.zip");
+        let urls = [
+            "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+        ];
+        let mut last_err = String::new();
+        let mut ok = false;
+        for url in urls {
+            match download_url_to_file_with_progress(
+                &client,
+                url,
+                &tmp_zip,
+                app,
+                "ffmpeg",
+                "ffmpeg 压缩包",
+            )
+            .await
+            {
+                Ok(()) => {
+                    ok = true;
+                    break;
+                }
+                Err(e) => {
+                    last_err = e;
+                }
+            }
+        }
+        if !ok {
+            let _ = fs::remove_file(&tmp_zip);
+            return Err(format!("下载 ffmpeg 失败：{}", last_err));
+        }
+
+        let _ = app.emit(
+            "tools-install-progress",
+            ToolInstallProgressEvent {
+                tool: "ffmpeg".to_string(),
+                stage: "extracting".to_string(),
+                percent: 96.0,
+                message: "正在解压 ffmpeg.exe 与 ffprobe.exe…".to_string(),
+            },
+        );
+        let extract_res = extract_ffmpeg_binaries_from_zip(&tmp_zip, &bin_dir);
+        let _ = fs::remove_file(&tmp_zip);
+        extract_res?;
+    }
+
+    let _ = app.emit(
+        "tools-install-progress",
+        ToolInstallProgressEvent {
+            tool: "all".to_string(),
+            stage: "done".to_string(),
+            percent: 100.0,
+            message: "依赖组件已全部配置完成！".to_string(),
+        },
+    );
+    Ok(detect_local_tools(settings))
 }
 
 fn probe_tool_version(bin: &str, arg: &str) -> Option<String> {
@@ -642,5 +852,20 @@ mod tests {
             found.as_deref(),
             Some(fake_exe.to_string_lossy().as_ref())
         );
+    }
+
+    #[test]
+    fn resolve_binary_in_dir_finds_exe() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("bili_bin_dir_{}", nanos));
+        fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("sample-tool.exe");
+        fs::write(&fake, b"MZ").unwrap();
+        let found = resolve_binary_in_dir(&dir, "sample-tool");
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(found.as_deref(), Some(fake.to_string_lossy().as_ref()));
     }
 }

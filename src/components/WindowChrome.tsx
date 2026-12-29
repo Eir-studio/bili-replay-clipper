@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { Home, Moon, RefreshCw, Sun } from "lucide-react";
+import { ArrowDownToLine, Home, Moon, RefreshCw, Sun } from "lucide-react";
 import { APP_META, WORKBENCH_VIEWS } from "../config/workbenchConfig.ts";
 import {
   isTauriRuntime,
@@ -13,6 +13,11 @@ type WindowChromeProps = {
   hotStatus: HotUpdateStatus;
   autoHotReload: boolean;
   pendingHotUpdate: FrontendHotUpdatePayload | null;
+  appVersion?: string;
+  availableUpdateVersion?: string | null;
+  checkingUpdate?: boolean;
+  onCheckUpdate?: () => void;
+  onOpenUpdateModal?: () => void;
   onToggleAutoHotReload: () => void;
   onManualHotReload: () => void;
   onOpenHotDir: () => void;
@@ -30,6 +35,11 @@ export function WindowChrome({
   hotStatus,
   autoHotReload,
   pendingHotUpdate,
+  appVersion = "",
+  availableUpdateVersion = null,
+  checkingUpdate = false,
+  onCheckUpdate,
+  onOpenUpdateModal,
   onToggleAutoHotReload,
   onManualHotReload,
   onOpenHotDir,
@@ -216,7 +226,35 @@ export function WindowChrome({
     {
       key: "help",
       label: "帮助",
-      items: <>{renderDropdownItem("快捷键指南", onOpenShortcuts)}</>,
+      items: (
+        <>
+          {renderDropdownItem(
+            availableUpdateVersion
+              ? `发现新版本 v${availableUpdateVersion}（点击更新）`
+              : checkingUpdate
+                ? "正在检查软件更新…"
+                : "检查软件更新…",
+            () => {
+              if (availableUpdateVersion && onOpenUpdateModal) {
+                onOpenUpdateModal();
+              } else if (onCheckUpdate) {
+                onCheckUpdate();
+              }
+            },
+            { disabled: checkingUpdate },
+          )}
+          <div className="my-1 border-t" style={{ borderColor: "var(--border-subtle)" }} />
+          {renderDropdownItem("快捷键指南", onOpenShortcuts)}
+          {appVersion && (
+            <div
+              className="px-2.5 py-1 text-[10.5px]"
+              style={{ color: "var(--text-muted)" }}
+            >
+              当前版本：v{appVersion}
+            </div>
+          )}
+        </>
+      ),
     },
   ];
 
@@ -349,6 +387,22 @@ export function WindowChrome({
 
         {/* Right Status + Frameless Window Controls */}
         <div className="flex items-center gap-0.5">
+          {availableUpdateVersion && onOpenUpdateModal && (
+            <button
+              type="button"
+              onClick={onOpenUpdateModal}
+              title={`发现 GitHub 新版本 v${availableUpdateVersion}，点击查看并一键更新`}
+              className="mr-2 inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors hover:opacity-90"
+              style={{
+                backgroundColor: "var(--accent)",
+                borderColor: "var(--accent)",
+                color: "#ffffff",
+              }}
+            >
+              <ArrowDownToLine className="h-3 w-3" />
+              <span>发现新版 v{availableUpdateVersion}</span>
+            </button>
+          )}
           {pendingHotUpdate ? (
             <button
               type="button"

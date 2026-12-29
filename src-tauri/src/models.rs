@@ -195,6 +195,15 @@ pub struct EnvToolStatus {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ToolInstallProgressEvent {
+    pub tool: String,
+    pub stage: String, // "downloading" | "extracting" | "done" | "error"
+    pub percent: f64,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DownloadProgressEvent {
     pub bvid: String,
     pub percent: f64,
@@ -262,6 +271,12 @@ pub fn app_data_root() -> PathBuf {
     let p = std::env::temp_dir().join("bili-replay-clipper");
     let _ = fs::create_dir_all(&p);
     p
+}
+
+pub fn managed_bin_dir() -> PathBuf {
+    let dir = app_data_root().join("bin");
+    let _ = fs::create_dir_all(&dir);
+    dir
 }
 
 pub fn default_media_dirs() -> (PathBuf, PathBuf) {
@@ -344,17 +359,36 @@ pub fn load_library() -> AppLibraryState {
     let path = library_file_path();
     if let Ok(raw) = fs::read_to_string(&path) {
         if let Ok(mut state) = serde_json::from_str::<AppLibraryState>(&raw) {
+            let has_agy = crate::downloader::resolve_agy_binary(&state.settings.agy_path).is_some();
             if state.settings.ai.provider == "gemini"
                 && state.settings.ai.api_key.trim().is_empty()
-                && crate::downloader::resolve_agy_binary(&state.settings.agy_path).is_some()
+                && has_agy
             {
                 state.settings.ai.provider = "antigravity_cli".to_string();
                 state.settings.ai.model = "gemini-helium-medium".to_string();
+            } else if state.settings.ai.provider == "antigravity_cli" && !has_agy {
+                // Friendly default on machines without Antigravity CLI installed
+                state.settings.ai.provider = "gemini".to_string();
+                if state.settings.ai.base_url.trim().is_empty() {
+                    state.settings.ai.base_url =
+                        "https://generativelanguage.googleapis.com".to_string();
+                }
+                if state.settings.ai.model.trim().is_empty()
+                    || state.settings.ai.model == "gemini-helium-medium"
+                {
+                    state.settings.ai.model = "gemini-2.5-flash".to_string();
+                }
             }
             return state;
         }
     }
-    AppLibraryState::default()
+    let mut state = AppLibraryState::default();
+    if crate::downloader::resolve_agy_binary("").is_none() {
+        state.settings.ai.provider = "gemini".to_string();
+        state.settings.ai.base_url = "https://generativelanguage.googleapis.com".to_string();
+        state.settings.ai.model = "gemini-2.5-flash".to_string();
+    }
+    state
 }
 
 pub fn save_library(state: &AppLibraryState) -> Result<(), String> {

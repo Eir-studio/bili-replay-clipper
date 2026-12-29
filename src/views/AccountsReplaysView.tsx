@@ -24,7 +24,9 @@ import {
   cancelDownload,
   downloadReplay,
   exportClips,
+  installMissingTools,
   revealInExplorer,
+  subscribeToolsInstallProgress,
 } from "../io/tauriApi.ts";
 import { useAppStore } from "../store/useAppStore.ts";
 import { useWorkbenchStore } from "../store/useWorkbenchStore.ts";
@@ -33,6 +35,7 @@ import {
   formatPubDate,
   type BiliAccount,
   type ReplayVideo,
+  type ToolInstallProgressEvent,
 } from "../types/app.ts";
 
 export function AccountsReplaysView() {
@@ -40,6 +43,8 @@ export function AccountsReplaysView() {
   const accounts = useAppStore((s) => s.accounts);
   const videos = useAppStore((s) => s.videos);
   const settings = useAppStore((s) => s.settings);
+  const tools = useAppStore((s) => s.tools);
+  const setTools = useAppStore((s) => s.setTools);
   const selectedAccountUid = useAppStore((s) => s.selectedAccountUid);
   const downloadProgress = useAppStore((s) => s.downloadProgress);
   const analysisProgress = useAppStore((s) => s.analysisProgress);
@@ -71,6 +76,49 @@ export function AccountsReplaysView() {
   const [singleBvInput, setSingleBvInput] = useState("");
   const [importingBv, setImportingBv] = useState(false);
   const [searchFilter, setSearchFilter] = useState("");
+  const [installingTools, setInstallingTools] = useState(false);
+  const [installProg, setInstallProg] = useState<ToolInstallProgressEvent | null>(
+    null,
+  );
+
+  useEffect(() => {
+    let unsub: (() => void) | null = null;
+    subscribeToolsInstallProgress((ev) => setInstallProg(ev)).then((fn) => {
+      unsub = fn;
+    });
+    return () => {
+      if (unsub) unsub();
+    };
+  }, []);
+
+  const missingCoreTools = useMemo(
+    () =>
+      tools.filter(
+        (t) =>
+          (t.name === "yt-dlp" || t.name === "ffmpeg" || t.name === "ffprobe") &&
+          !t.found,
+      ),
+    [tools],
+  );
+
+  const handleInstallMissingTools = async () => {
+    setInstallingTools(true);
+    setInstallProg({
+      tool: "init",
+      stage: "downloading",
+      percent: 0,
+      message: "正在准备下载缺失的依赖组件…",
+    });
+    try {
+      const updated = await installMissingTools(settings);
+      setTools(updated);
+      showToast("依赖组件已全部配置完成！", "success");
+    } catch (err) {
+      showToast(`自动配置失败：${String(err)}`, "error");
+    } finally {
+      setInstallingTools(false);
+    }
+  };
 
   const activeAccount = useMemo(
     () => accounts.find((a) => a.uid === selectedAccountUid) ?? null,
@@ -575,6 +623,37 @@ export function AccountsReplaysView() {
 
       {/* Main Content: Video list */}
       <section className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {missingCoreTools.length > 0 && (
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-[12px]"
+            style={{
+              backgroundColor: "var(--warning-soft)",
+              borderColor: "rgba(217, 119, 6, 0.25)",
+              color: "var(--warning)",
+            }}
+          >
+            <span>
+              {installingTools && installProg
+                ? `${installProg.message}（${installProg.percent.toFixed(0)}%）`
+                : `首次使用检测到缺少组件：${missingCoreTools.map((t) => t.name).join("、")}，点击右侧即可自动下载配置。`}
+            </span>
+            <button
+              type="button"
+              disabled={installingTools}
+              onClick={() => void handleInstallMissingTools()}
+              className="wb-btn wb-btn-primary h-7 shrink-0 px-3 text-[11.5px]"
+            >
+              {installingTools ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Download className="h-3 w-3" />
+              )}
+              <span>
+                {installingTools ? "正在下载配置…" : "一键自动下载缺失依赖"}
+              </span>
+            </button>
+          </div>
+        )}
         {/* Top Toolbar */}
         <div
           className="space-y-2 border-b px-4 py-2.5"

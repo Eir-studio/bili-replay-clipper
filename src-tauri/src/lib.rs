@@ -434,6 +434,14 @@ fn detect_local_tools(settings: AppSettings) -> Vec<EnvToolStatus> {
 }
 
 #[tauri::command]
+async fn install_missing_tools(
+    app: AppHandle,
+    settings: AppSettings,
+) -> Result<Vec<EnvToolStatus>, String> {
+    downloader::install_missing_tools(&app, &settings).await
+}
+
+#[tauri::command]
 fn open_path_default(path: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
@@ -623,6 +631,8 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(hot_state)
         .manage(DownloadManager::default())
         .setup(move |app| {
@@ -643,6 +653,7 @@ pub fn run() {
             save_library_state,
             get_default_dirs,
             detect_local_tools,
+            install_missing_tools,
             open_path_default,
             bili_get_auth_status,
             bili_qr_generate,

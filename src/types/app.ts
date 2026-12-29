@@ -117,6 +117,13 @@ export type EnvToolStatus = {
   version: string | null;
 };
 
+export type ToolInstallProgressEvent = {
+  tool: string;
+  stage: "downloading" | "extracting" | "done" | "error";
+  percent: number;
+  message: string;
+};
+
 export type DownloadProgressEvent = {
   bvid: string;
   percent: number;

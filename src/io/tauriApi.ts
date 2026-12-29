@@ -18,6 +18,7 @@ import type {
   QrGenerateResult,
   QrPollResult,
   ReplayVideo,
+  ToolInstallProgressEvent,
 } from "../types/app.ts";
 
 export { isTauriRuntime };
@@ -47,6 +48,11 @@ export async function saveLibraryState(state: AppLibraryState): Promise<void> {
 export async function detectLocalTools(settings: AppSettings): Promise<EnvToolStatus[]> {
   if (!isTauriRuntime()) return [];
   return invoke<EnvToolStatus[]>("detect_local_tools", { settings });
+}
+
+export async function installMissingTools(settings: AppSettings): Promise<EnvToolStatus[]> {
+  assertTauri();
+  return invoke<EnvToolStatus[]>("install_missing_tools", { settings });
 }
 
 export async function openPathDefault(path: string): Promise<void> {
@@ -212,4 +218,13 @@ export async function subscribeClipProgress(
 ): Promise<() => void> {
   if (!isTauriRuntime()) return () => {};
   return listen<ClipProgressEvent>("clip-progress", (e) => handler(e.payload));
+}
+
+export async function subscribeToolsInstallProgress(
+  handler: (ev: ToolInstallProgressEvent) => void,
+): Promise<() => void> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<ToolInstallProgressEvent>("tools-install-progress", (e) =>
+    handler(e.payload),
+  );
 }

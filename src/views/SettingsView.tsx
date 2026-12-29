@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import {
   CheckCircle2,
+  Download,
   Eye,
   EyeOff,
   FolderOpen,
@@ -12,11 +13,14 @@ import {
 } from "lucide-react";
 import {
   detectLocalTools,
+  installMissingTools,
   isTauriRuntime,
+  subscribeToolsInstallProgress,
   testAiConnection,
 } from "../io/tauriApi.ts";
 import { useAppStore } from "../store/useAppStore.ts";
 import { useWorkbenchStore } from "../store/useWorkbenchStore.ts";
+import type { ToolInstallProgressEvent } from "../types/app.ts";
 
 export function SettingsView() {
   const settings = useAppStore((s) => s.settings);
@@ -29,6 +33,45 @@ export function SettingsView() {
   const [showKey, setShowKey] = useState(false);
   const [testingAi, setTestingAi] = useState(false);
   const [probingTools, setProbingTools] = useState(false);
+  const [installingTools, setInstallingTools] = useState(false);
+  const [installProg, setInstallProg] = useState<ToolInstallProgressEvent | null>(
+    null,
+  );
+
+  useEffect(() => {
+    let unsub: (() => void) | null = null;
+    subscribeToolsInstallProgress((ev) => setInstallProg(ev)).then((fn) => {
+      unsub = fn;
+    });
+    return () => {
+      if (unsub) unsub();
+    };
+  }, []);
+
+  const hasMissingCoreTools = tools.some(
+    (t) =>
+      (t.name === "yt-dlp" || t.name === "ffmpeg" || t.name === "ffprobe") &&
+      !t.found,
+  );
+
+  const handleInstallMissingTools = async () => {
+    setInstallingTools(true);
+    setInstallProg({
+      tool: "init",
+      stage: "downloading",
+      percent: 0,
+      message: "正在准备下载缺失的依赖组件…",
+    });
+    try {
+      const updated = await installMissingTools(settings);
+      setTools(updated);
+      showToast("依赖组件已全部配置完成！", "success");
+    } catch (err) {
+      showToast(`自动配置失败：${String(err)}`, "error");
+    } finally {
+      setInstallingTools(false);
+    }
+  };
 
   const pickDirectory = async (key: "downloadDir" | "clipsDir") => {
     if (!isTauriRuntime()) {
@@ -583,25 +626,62 @@ export function SettingsView() {
             boxShadow: "var(--shadow-sm)",
           }}
         >
-          <div className="mb-3.5 flex items-center justify-between">
+          <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2">
             <h2
               className="text-[14.5px] font-semibold"
               style={{ color: "var(--text-primary)" }}
             >
               本地工具环境自检
             </h2>
-            <button
-              type="button"
-              disabled={probingTools}
-              onClick={() => void handleProbeTools()}
-              className="wb-btn h-7 px-2.5 text-[11.5px]"
-            >
-              <RefreshCw
-                className={`h-3 w-3 ${probingTools ? "animate-spin" : ""}`}
-              />
-              <span>重新检测</span>
-            </button>
+            <div className="flex items-center gap-2">
+              {hasMissingCoreTools && (
+                <button
+                  type="button"
+                  disabled={installingTools}
+                  onClick={() => void handleInstallMissingTools()}
+                  className="wb-btn wb-btn-primary h-7 px-3 text-[11.5px]"
+                >
+                  {installingTools ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Download className="h-3 w-3" />
+                  )}
+                  <span>
+                    {installingTools ? "正在下载配置…" : "一键自动下载缺失依赖"}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={probingTools || installingTools}
+                onClick={() => void handleProbeTools()}
+                className="wb-btn h-7 px-2.5 text-[11.5px]"
+              >
+                <RefreshCw
+                  className={`h-3 w-3 ${probingTools ? "animate-spin" : ""}`}
+                />
+                <span>重新检测</span>
+              </button>
+            </div>
           </div>
+
+          {installingTools && installProg && (
+            <div className="mb-3 space-y-1 rounded-lg border px-3 py-2" style={{ backgroundColor: "var(--accent-soft)", borderColor: "var(--accent-border)" }}>
+              <div className="flex items-center justify-between text-[11.5px]" style={{ color: "var(--accent-text-active)" }}>
+                <span>{installProg.message}</span>
+                <span>{installProg.percent.toFixed(0)}%</span>
+              </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full" style={{ backgroundColor: "var(--bg-panel)" }}>
+                <div
+                  className="h-full rounded-full transition-all"
+                  style={{
+                    width: `${Math.max(4, installProg.percent)}%`,
+                    backgroundColor: "var(--accent)",
+                  }}
+                />
+              </div>
+            </div>
+          )}
 
           <div className="space-y-2">
             {(tools.length > 0

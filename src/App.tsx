@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { check as checkAppUpdate, type Update } from "@tauri-apps/plugin-updater";
 import { X } from "lucide-react";
+import { AppUpdateModal } from "./components/AppUpdateModal.tsx";
 import { QrLoginModal } from "./components/QrLoginModal.tsx";
 import { WelcomeHomeModal } from "./components/WelcomeHomeModal.tsx";
 import { WindowChrome } from "./components/WindowChrome.tsx";
@@ -95,6 +98,52 @@ export function App() {
   );
   const [pendingHotUpdate, setPendingHotUpdate] =
     useState<FrontendHotUpdatePayload | null>(null);
+  const [appVersion, setAppVersion] = useState<string>("1.1.0");
+  const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
+  const [updateModalOpen, setUpdateModalOpen] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  const runUpdateCheck = useCallback(
+    async (manual: boolean) => {
+      if (!isTauriRuntime()) {
+        if (manual) showToast("请在桌面端中使用软件自动更新", "info");
+        return;
+      }
+      setCheckingUpdate(true);
+      try {
+        const found = await checkAppUpdate();
+        if (found) {
+          setAvailableUpdate(found);
+          if (manual) {
+            setUpdateModalOpen(true);
+          } else {
+            showToast(`发现新版本 v${found.version}，点击右上角即可一键更新`, "info");
+          }
+        } else if (manual) {
+          showToast("当前已是最新版本", "success");
+        }
+      } catch (err) {
+        if (manual) {
+          showToast(`检查更新失败：${String(err)}`, "error");
+        }
+      } finally {
+        setCheckingUpdate(false);
+      }
+    },
+    [showToast],
+  );
+
+  // Read current version and silently check GitHub Releases after startup
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    getVersion()
+      .then((v) => setAppVersion(v))
+      .catch(() => {});
+    const timer = window.setTimeout(() => {
+      void runUpdateCheck(false);
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [runUpdateCheck]);
 
   // Hydrate persistent library, B站 auth status, and local tools
   useEffect(() => {
@@ -429,6 +478,11 @@ export function App() {
         hotStatus={hotStatus}
         autoHotReload={autoHotReload}
         pendingHotUpdate={pendingHotUpdate}
+        appVersion={appVersion}
+        availableUpdateVersion={availableUpdate?.version ?? null}
+        checkingUpdate={checkingUpdate}
+        onCheckUpdate={() => void runUpdateCheck(true)}
+        onOpenUpdateModal={() => setUpdateModalOpen(true)}
         onToggleAutoHotReload={handleToggleAutoHotReload}
         onManualHotReload={() => triggerHotReload(pendingHotUpdate ?? undefined)}
         onOpenHotDir={handleOpenHotDir}
@@ -458,6 +512,13 @@ export function App() {
       </main>
 
       <QrLoginModal />
+
+      <AppUpdateModal
+        open={updateModalOpen}
+        currentVersion={appVersion}
+        update={availableUpdate}
+        onClose={() => setUpdateModalOpen(false)}
+      />
 
       <WelcomeHomeModal
         open={homeOpen}
