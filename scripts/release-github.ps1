@@ -96,8 +96,12 @@ Write-Host "    [OK] Manifest  : $latestPath" -ForegroundColor Green
 if ($Publish) {
     Write-Host "==> Publishing GitHub Release $tag..." -ForegroundColor Cyan
     $exists = $false
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
     & gh release view $tag *> $null
-    if ($LASTEXITCODE -eq 0) {
+    $viewExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevEap
+    if ($viewExit -eq 0) {
         $exists = $true
     }
     if ($exists) {
