@@ -4,7 +4,9 @@ import {
   Copy,
   ExternalLink,
   FileAudio,
+  Film,
   FolderOpen,
+  Headphones,
   Loader2,
   Music,
   Play,
@@ -88,6 +90,7 @@ export function ClipsWorkbenchView() {
     ? activeVideo.highlights.filter((c) => c.selected && Boolean(c.outputPath))
     : [];
   const isSongMode = analysisMode === "song_clips";
+  const isAudioOnly = (settings.aiInputMode ?? "audio_only") !== "video_audio";
 
   const seekPreview = (sec: number) => {
     const el = videoRef.current;
@@ -356,48 +359,104 @@ export function ClipsWorkbenchView() {
                       </span>
                     </div>
 
-                    {/* Mode Switcher */}
+                    {/* Mode & AI Input Switchers */}
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <div
+                        className="inline-flex rounded-lg border p-0.5"
+                        style={{
+                          backgroundColor: "var(--bg-pill-track)",
+                          borderColor: "var(--border-subtle)",
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setAnalysisMode("highlights")}
+                          className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11.5px] font-medium transition"
+                          style={{
+                            backgroundColor: !isSongMode
+                              ? "var(--bg-panel)"
+                              : "transparent",
+                            color: !isSongMode
+                              ? "var(--accent-text-active)"
+                              : "var(--text-secondary)",
+                            boxShadow: !isSongMode ? "var(--shadow-sm)" : "none",
+                          }}
+                        >
+                          <Sparkles className="h-3 w-3" />
+                          <span>精彩切片</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setAnalysisMode("song_clips")}
+                          className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11.5px] font-medium transition"
+                          style={{
+                            backgroundColor: isSongMode
+                              ? "var(--bg-panel)"
+                              : "transparent",
+                            color: isSongMode
+                              ? "var(--violet)"
+                              : "var(--text-secondary)",
+                            boxShadow: isSongMode ? "var(--shadow-sm)" : "none",
+                          }}
+                        >
+                          <Music className="h-3 w-3" />
+                          <span>直播歌切</span>
+                        </button>
+                      </div>
+
+                      <div
+                        className="inline-flex rounded-lg border p-0.5"
+                        style={{
+                          backgroundColor: "var(--bg-pill-track)",
+                          borderColor: "var(--border-subtle)",
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => updateSettings({ aiInputMode: "audio_only" })}
+                          className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11.5px] font-medium transition"
+                          style={{
+                            backgroundColor: isAudioOnly
+                              ? "var(--bg-panel)"
+                              : "transparent",
+                            color: isAudioOnly
+                              ? "var(--success)"
+                              : "var(--text-secondary)",
+                            boxShadow: isAudioOnly ? "var(--shadow-sm)" : "none",
+                          }}
+                          title="跳过视频画面解码与传输，提速 3~5 倍，适合歌切/杂谈/吐槽/反应"
+                        >
+                          <Headphones className="h-3 w-3" />
+                          <span>仅读音轨（极速）</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateSettings({ aiInputMode: "video_audio" })}
+                          className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11.5px] font-medium transition"
+                          style={{
+                            backgroundColor: !isAudioOnly
+                              ? "var(--bg-panel)"
+                              : "transparent",
+                            color: !isAudioOnly
+                              ? "var(--accent-text-active)"
+                              : "var(--text-secondary)",
+                            boxShadow: !isAudioOnly ? "var(--shadow-sm)" : "none",
+                          }}
+                          title="同时读取画面与音频，适合沉默秀操作或依赖画面字幕的录播"
+                        >
+                          <Film className="h-3 w-3" />
+                          <span>音视频同看</span>
+                        </button>
+                      </div>
+                    </div>
+
                     <div
-                      className="mt-3 inline-flex rounded-lg border p-0.5"
-                      style={{
-                        backgroundColor: "var(--bg-pill-track)",
-                        borderColor: "var(--border-subtle)",
-                      }}
+                      className="mt-1.5 text-[11px]"
+                      style={{ color: "var(--text-muted)" }}
                     >
-                      <button
-                        type="button"
-                        onClick={() => setAnalysisMode("highlights")}
-                        className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11.5px] font-medium transition"
-                        style={{
-                          backgroundColor: !isSongMode
-                            ? "var(--bg-panel)"
-                            : "transparent",
-                          color: !isSongMode
-                            ? "var(--accent-text-active)"
-                            : "var(--text-secondary)",
-                          boxShadow: !isSongMode ? "var(--shadow-sm)" : "none",
-                        }}
-                      >
-                        <Sparkles className="h-3 w-3" />
-                        <span>精彩切片</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setAnalysisMode("song_clips")}
-                        className="inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-[11.5px] font-medium transition"
-                        style={{
-                          backgroundColor: isSongMode
-                            ? "var(--bg-panel)"
-                            : "transparent",
-                          color: isSongMode
-                            ? "var(--violet)"
-                            : "var(--text-secondary)",
-                          boxShadow: isSongMode ? "var(--shadow-sm)" : "none",
-                        }}
-                      >
-                        <Music className="h-3 w-3" />
-                        <span>直播歌切</span>
-                      </button>
+                      {isAudioOnly
+                        ? "当前仅提取轻量 MP3 音轨给 AI（不解视频帧，速度最快）；导出切片仍保持原片完整画面。"
+                        : "当前同时压缩视频画面与音轨给 AI，适合沉默操作局或强依赖画面字幕/点歌单的场景。"}
                     </div>
 
                     <div className="mt-2.5">

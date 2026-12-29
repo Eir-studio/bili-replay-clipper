@@ -227,6 +227,7 @@ fn build_highlight_prompt(
     danmaku_hint: Option<&str>,
     extra_hint: &str,
     is_multi_chunk: bool,
+    audio_only: bool,
 ) -> String {
     let (min_c, max_c) = if is_multi_chunk {
         (0u32, ai.max_clips.clamp(1, 3))
@@ -241,8 +242,23 @@ fn build_highlight_prompt(
     } else {
         format!("直接挑出最精彩的 {} 到 {} 个高能片段", min_c, max_c)
     };
+    let lead = if audio_only {
+        format!(
+            "你是一位专业、克制的 B站录播剪辑师。请仔细聆听这段录播的**纯音轨**（标题：《{}》，当前音频长度：{}），通过主播的语气起伏、笑声、破防、吐槽、金句、高能反应或互动节奏，{}。",
+            title,
+            format_duration(chunk_duration_sec),
+            count_clause
+        )
+    } else {
+        format!(
+            "你是一位专业、克制的 B站录播剪辑师。请观看这段录播视频（标题：《{}》，当前视频长度：{}），{}。",
+            title,
+            format_duration(chunk_duration_sec),
+            count_clause
+        )
+    };
     let mut prompt = format!(
-        "你是一位专业、克制的 B站录播剪辑师。请观看这段录播视频（标题：《{}》，当前视频长度：{}），{}。\n\
+        "{}\n\
 要求：\n\
 1. 每个片段时长控制在 {} 秒到 {} 秒之间，边界尽量完整（留出起因与反应）。\n\
 2. summary 字段是一段简短概括（10 到 22 个汉字），将直接作为切片视频的文件名！不要使用 \\ / : * ? \" < > | 这些符号，不要堆砌感叹号，直接准确概括发生了什么。\n\
@@ -251,9 +267,7 @@ fn build_highlight_prompt(
 5. 只返回纯 JSON 数组，不要输出任何额外说明或 Markdown 以外的文字。\n\
 JSON 格式示例：\n\
 [{{\"startTime\":\"00:12:30\",\"endTime\":\"00:14:05\",\"summary\":\"主播残血反杀三人全场欢呼\",\"reason\":\"操作拉满且反应很有节目效果\",\"score\":9.2}}]",
-        title,
-        format_duration(chunk_duration_sec),
-        count_clause,
+        lead,
         ai.min_duration_sec.max(5),
         ai.max_duration_sec.max(ai.min_duration_sec.max(15))
     );
@@ -280,10 +294,24 @@ fn build_song_clip_prompt(
     chunk_duration_sec: u64,
     ai: &AiConfig,
     extra_hint: &str,
+    audio_only: bool,
 ) -> String {
+    let lead = if audio_only {
+        format!(
+            "你是一位专业、克制的 B站直播歌切剪辑师。请仔细聆听这段录播的**纯音轨（人声、歌词、旋律与伴奏起止）**（标题：《{}》，当前音频长度：{}）。",
+            title,
+            format_duration(chunk_duration_sec)
+        )
+    } else {
+        format!(
+            "你是一位专业、克制的 B站直播歌切剪辑师。请仔细聆听这段录播视频的**音轨（人声、歌词、伴奏起止）**并观察**画面（点歌单、歌词字幕）**（标题：《{}》，当前视频长度：{}）。",
+            title,
+            format_duration(chunk_duration_sec)
+        )
+    };
     let mut prompt = format!(
-        "你是一位专业、克制的 B站直播歌切剪辑师。请仔细聆听这段录播视频的**音轨（人声、歌词、伴奏起止）**并观察**画面（点歌单、歌词字幕）**（标题：《{}》，当前视频长度：{}）。\n\
-请找出本段视频中主播**完整演唱的每一首歌**（不要为了少挑而漏掉歌曲；如果整段都是纯杂谈、没有唱歌，请直接返回空数组 []）。\n\
+        "{}\n\
+请找出本段中主播**完整演唱的每一首歌**（不要为了少挑而漏掉歌曲；如果整段都是纯杂谈、没有唱歌，请直接返回空数组 []）。\n\
 要求：\n\
 1. 跳过纯聊天、调音试音、随口哼唱（不足 20 秒）或无演唱的纯 BGM 段落。\n\
 2. 起止时间尽量准确：前奏/第一句开唱前留 1~3 秒，尾奏/收尾后留 1~3 秒。单曲允许 35 秒到 480 秒（若只唱了半首/清唱副歌也可保留，并在 reason 中注明）。\n\
@@ -294,8 +322,7 @@ fn build_song_clip_prompt(
 7. 只返回纯 JSON 数组，不要输出任何额外解释。\n\
 JSON 格式示例：\n\
 [{{\"startTime\":\"00:08:15\",\"endTime\":\"00:12:40\",\"summary\":\"《晴天》周杰伦\",\"lyrics\":\"故事的小黄花 从出生那年就飘着\",\"reason\":\"伴奏完整翻唱\",\"score\":9.2}}]",
-        title,
-        format_duration(chunk_duration_sec),
+        lead,
     );
     if !ai.custom_prompt.trim().is_empty() {
         prompt.push_str("\n用户全局偏好：\n");
@@ -686,6 +713,118 @@ async fn create_proxy_chunk(
     Ok(())
 }
 
+pub fn build_fast_audio_proxy_args(
+    source_path: &Path,
+    output_path: &Path,
+    start_sec: u64,
+    chunk_len_sec: u64,
+    is_song_mode: bool,
+) -> Vec<String> {
+    let ss = start_sec.to_string();
+    let dur = chunk_len_sec.to_string();
+    let src = source_path.to_string_lossy().to_string();
+    let out = output_path.to_string_lossy().to_string();
+    let audio_rate = if is_song_mode { "24000" } else { "16000" };
+    let audio_bitrate = if is_song_mode { "64k" } else { "40k" };
+    vec![
+        "-y".to_string(),
+        "-vn".to_string(),
+        "-ss".to_string(),
+        ss,
+        "-t".to_string(),
+        dur,
+        "-i".to_string(),
+        src,
+        "-map".to_string(),
+        "0:a:0?".to_string(),
+        "-threads".to_string(),
+        "2".to_string(),
+        "-c:a".to_string(),
+        "libmp3lame".to_string(),
+        "-ac".to_string(),
+        "1".to_string(),
+        "-ar".to_string(),
+        audio_rate.to_string(),
+        "-b:a".to_string(),
+        audio_bitrate.to_string(),
+        out,
+    ]
+}
+
+async fn create_proxy_audio_chunk(
+    ffmpeg_bin: &str,
+    source_path: &Path,
+    output_path: &Path,
+    start_sec: u64,
+    chunk_len_sec: u64,
+    is_song_mode: bool,
+) -> Result<(), String> {
+    // Fast path: -vn before -i skips video demuxing/decoding completely
+    let fast_args = build_fast_audio_proxy_args(
+        source_path,
+        output_path,
+        start_sec,
+        chunk_len_sec,
+        is_song_mode,
+    );
+    if let Ok(fast_out) = hidden_tokio_command(ffmpeg_bin)
+        .args(&fast_args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .await
+    {
+        if fast_out.status.success()
+            && fs::metadata(output_path).map(|m| m.len()).unwrap_or(0) > 4 * 1024
+        {
+            return Ok(());
+        }
+    }
+
+    let audio_rate = if is_song_mode { "24000" } else { "16000" };
+    let audio_bitrate = if is_song_mode { "64k" } else { "40k" };
+
+    // Fallback: place -vn after -i
+    let out = hidden_tokio_command(ffmpeg_bin)
+        .args([
+            "-y",
+            "-ss",
+            &start_sec.to_string(),
+            "-t",
+            &chunk_len_sec.to_string(),
+        ])
+        .arg("-i")
+        .arg(source_path)
+        .args([
+            "-vn",
+            "-threads",
+            "2",
+            "-c:a",
+            "libmp3lame",
+            "-ac",
+            "1",
+            "-ar",
+            audio_rate,
+            "-b:a",
+            audio_bitrate,
+        ])
+        .arg(output_path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .await
+        .map_err(|e| format!("提取轻量音轨失败: {}", e))?;
+
+    if !out.status.success() || fs::metadata(output_path).map(|m| m.len()).unwrap_or(0) <= 4 * 1024 {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!(
+            "ffmpeg 提取音轨失败: {}",
+            err.lines().last().unwrap_or("未知错误（请确认原片包含音轨）")
+        ));
+    }
+    Ok(())
+}
+
 async fn analyze_with_gemini_chunk(
     client: &Client,
     base_url: &str,
@@ -695,12 +834,15 @@ async fn analyze_with_gemini_chunk(
     prompt: &str,
     chunk_dur_sec: u64,
     is_song_mode: bool,
+    audio_only: bool,
     app: &AppHandle,
     bvid: &str,
     chunk_label: &str,
 ) -> Result<Vec<HighlightClip>, String> {
-    let bytes = fs::read(proxy_path).map_err(|e| format!("读取代理视频失败: {}", e))?;
+    let bytes = fs::read(proxy_path).map_err(|e| format!("读取代理媒体失败: {}", e))?;
     let total_len = bytes.len();
+    let mime_type = if audio_only { "audio/mpeg" } else { "video/mp4" };
+    let media_label = if audio_only { "轻量音轨" } else { "轻量视频" };
 
     let _ = app.emit(
         "analysis-progress",
@@ -708,7 +850,12 @@ async fn analyze_with_gemini_chunk(
             bvid: bvid.to_string(),
             stage: "uploading".to_string(),
             percent: 35.0,
-            message: format!("正在上传轻量视频至 Gemini{}（{:.1} MB）…", chunk_label, total_len as f64 / 1024.0 / 1024.0),
+            message: format!(
+                "正在上传{}至 Gemini{}（{:.1} MB）…",
+                media_label,
+                chunk_label,
+                total_len as f64 / 1024.0 / 1024.0
+            ),
         },
     );
 
@@ -723,7 +870,7 @@ async fn analyze_with_gemini_chunk(
         .header("X-Goog-Upload-Protocol", "resumable")
         .header("X-Goog-Upload-Command", "start")
         .header("X-Goog-Upload-Header-Content-Length", total_len.to_string())
-        .header("X-Goog-Upload-Header-Content-Type", "video/mp4")
+        .header("X-Goog-Upload-Header-Content-Type", mime_type)
         .json(&json!({
             "file": { "display_name": format!("bili_replay_{}", bvid) }
         }))
@@ -840,7 +987,7 @@ async fn analyze_with_gemini_chunk(
     let gen_body = json!({
         "contents": [{
             "parts": [
-                { "fileData": { "mimeType": "video/mp4", "fileUri": file_uri } },
+                { "fileData": { "mimeType": mime_type, "fileUri": file_uri } },
                 { "text": prompt }
             ]
         }],
@@ -908,9 +1055,9 @@ async fn analyze_with_openai_compatible(
 
     let mut content_parts: Vec<Value> = Vec::new();
     let prompt = if is_song_mode {
-        build_song_clip_prompt(title, duration_sec, ai, extra_hint)
+        build_song_clip_prompt(title, duration_sec, ai, extra_hint, false)
     } else {
-        build_highlight_prompt(title, duration_sec, ai, danmaku_hint, extra_hint, false)
+        build_highlight_prompt(title, duration_sec, ai, danmaku_hint, extra_hint, false, false)
     };
     content_parts.push(json!({ "type": "text", "text": prompt }));
 
@@ -1015,6 +1162,30 @@ async fn analyze_with_openai_compatible(
     Ok(clips)
 }
 
+pub fn build_agy_chunk_prompt(
+    proxy_abs: &str,
+    prompt_body: &str,
+    chunk_dur_sec: u64,
+    audio_only: bool,
+) -> String {
+    if audio_only {
+        let end_ms = (chunk_dur_sec.min(1800) * 1000).max(1000);
+        format!(
+            "请直接调用 read_file 工具读取并聆听这个本地音频文件：{}\n\
+务必传入参数：AudioOptions={{\"StartTime\":0,\"EndTime\":{}}}（一次性读完完整音频，不要只读默认前 5 分钟）。\n\
+听完音频后，严格按以下要求输出最终结果（不要修改或创建任何文件，最终回复只输出纯 JSON 数组）：\n\n{}",
+            proxy_abs, end_ms, prompt_body
+        )
+    } else {
+        format!(
+            "请直接调用 read_file 工具读取并观看这个本地视频文件：{}\n\
+建议参数：VideoOptions={{\"ContentLayers\":[\"frames\",\"audio\"],\"FPS\":0.25,\"MediaResolution\":\"low\"}}。\n\
+看完视频后，严格按以下要求输出最终结果（不要修改或创建任何文件，最终回复只输出纯 JSON 数组）：\n\n{}",
+            proxy_abs, prompt_body
+        )
+    }
+}
+
 async fn analyze_with_agy_chunk(
     agy_bin: &str,
     temp_dir: &Path,
@@ -1023,17 +1194,13 @@ async fn analyze_with_agy_chunk(
     model: &str,
     chunk_dur_sec: u64,
     is_song_mode: bool,
+    audio_only: bool,
     app: &AppHandle,
     bvid: &str,
     chunk_label: &str,
 ) -> Result<Vec<HighlightClip>, String> {
     let proxy_abs = proxy_path.to_string_lossy().replace('\\', "/");
-    let full_prompt = format!(
-        "请直接调用 read_file 工具读取并观看这个本地视频文件：{}\n\
-建议参数：VideoOptions={{\"ContentLayers\":[\"frames\",\"audio\"],\"FPS\":0.25,\"MediaResolution\":\"low\"}}。\n\
-看完视频后，严格按以下要求输出最终结果（不要修改或创建任何文件，最终回复只输出纯 JSON 数组）：\n\n{}",
-        proxy_abs, prompt_body
-    );
+    let full_prompt = build_agy_chunk_prompt(&proxy_abs, prompt_body, chunk_dur_sec, audio_only);
 
     if chunk_label.is_empty() {
         let _ = app.emit(
@@ -1042,8 +1209,12 @@ async fn analyze_with_agy_chunk(
                 bvid: bvid.to_string(),
                 stage: "analyzing".to_string(),
                 percent: 60.0,
-                message: if is_song_mode {
-                    "反重力 CLI 正在听音识别歌词与歌曲…".to_string()
+                message: if audio_only && is_song_mode {
+                    "反重力 CLI 正在纯音轨识别歌词与歌曲…".to_string()
+                } else if audio_only {
+                    "反重力 CLI 正在纯音轨听音挑精彩片段…".to_string()
+                } else if is_song_mode {
+                    "反重力 CLI 正在音视频识别歌词与歌曲…".to_string()
                 } else {
                     "反重力 CLI 正在观看视频并挑选精彩片段…".to_string()
                 },
@@ -1097,15 +1268,18 @@ fn emit_pipeline_progress(
     analyzed_done: usize,
     total_chunks: usize,
     is_song_mode: bool,
+    audio_only: bool,
 ) {
     let pct = ((encoded_done as f64 * 0.35 + analyzed_done as f64 * 0.65)
         / total_chunks.max(1) as f64)
         * 95.0;
-    let prefix = if is_song_mode {
-        "歌切并发分析中"
-    } else {
-        "并发分析中"
+    let prefix = match (audio_only, is_song_mode) {
+        (true, true) => "纯音轨歌切分析中",
+        (true, false) => "纯音轨极速分析中",
+        (false, true) => "音视频歌切分析中",
+        (false, false) => "音视频并发分析中",
     };
+    let enc_label = if audio_only { "已提音轨" } else { "已压制" };
     let _ = app.emit(
         "analysis-progress",
         AnalysisProgressEvent {
@@ -1113,8 +1287,8 @@ fn emit_pipeline_progress(
             stage: "analyzing".to_string(),
             percent: pct.clamp(5.0, 96.0),
             message: format!(
-                "{}（{}路，跳过弹幕）：已压制 {}/{} 段 · 已完成识别 {}/{} 段",
-                prefix, conc, encoded_done, total_chunks, analyzed_done, total_chunks
+                "{}（{}路，跳过弹幕）：{} {}/{} 段 · 已完成识别 {}/{} 段",
+                prefix, conc, enc_label, encoded_done, total_chunks, analyzed_done, total_chunks
             ),
         },
     );
@@ -1132,6 +1306,7 @@ pub async fn analyze_replay_highlights(
     analysis_mode: String,
 ) -> Result<Vec<HighlightClip>, String> {
     let is_song_mode = analysis_mode == "song_clips";
+    let audio_only = settings.ai_input_mode != "video_audio";
     if settings.ai.provider != "antigravity_cli" && settings.ai.api_key.trim().is_empty() {
         return Err("请先在「AI与下载设置」中填写 AI 模型的 API Key（或切换为反重力 CLI）".to_string());
     }
@@ -1170,7 +1345,7 @@ pub async fn analyze_replay_highlights(
         let encoded_done = Arc::new(AtomicUsize::new(0));
         let analyzed_done = Arc::new(AtomicUsize::new(0));
 
-        emit_pipeline_progress(app, &bvid, ai_conc, 0, 0, total_chunks, is_song_mode);
+        emit_pipeline_progress(app, &bvid, ai_conc, 0, 0, total_chunks, is_song_mode, audio_only);
 
         let mut join_set: JoinSet<Result<Vec<HighlightClip>, String>> = JoinSet::new();
         for (idx, (start_sec, len_sec)) in chunks.into_iter().enumerate() {
@@ -1189,21 +1364,37 @@ pub async fn analyze_replay_highlights(
             let bvid_c = bvid.clone();
 
             join_set.spawn(async move {
-                let proxy_path = temp_dir_c.join(format!("proxy_{}.mp4", idx));
+                let proxy_path = temp_dir_c.join(if audio_only {
+                    format!("proxy_{}.mp3", idx)
+                } else {
+                    format!("proxy_{}.mp4", idx)
+                });
                 {
                     let _permit = ff_sem
                         .acquire()
                         .await
                         .map_err(|_| "转码并发槽位异常".to_string())?;
-                    create_proxy_chunk(
-                        &ffmpeg_bin_c,
-                        &source_c,
-                        &proxy_path,
-                        start_sec,
-                        len_sec,
-                        is_song_mode,
-                    )
-                    .await?;
+                    if audio_only {
+                        create_proxy_audio_chunk(
+                            &ffmpeg_bin_c,
+                            &source_c,
+                            &proxy_path,
+                            start_sec,
+                            len_sec,
+                            is_song_mode,
+                        )
+                        .await?;
+                    } else {
+                        create_proxy_chunk(
+                            &ffmpeg_bin_c,
+                            &source_c,
+                            &proxy_path,
+                            start_sec,
+                            len_sec,
+                            is_song_mode,
+                        )
+                        .await?;
+                    }
                 }
                 let enc_now = enc_counter.fetch_add(1, Ordering::Relaxed) + 1;
                 let ana_now = ana_counter.load(Ordering::Relaxed);
@@ -1215,6 +1406,7 @@ pub async fn analyze_replay_highlights(
                     ana_now,
                     total_chunks,
                     is_song_mode,
+                    audio_only,
                 );
 
                 let label = if is_multi {
@@ -1223,9 +1415,17 @@ pub async fn analyze_replay_highlights(
                     String::new()
                 };
                 let prompt = if is_song_mode {
-                    build_song_clip_prompt(&title_c, len_sec, &ai_cfg, &extra_c)
+                    build_song_clip_prompt(&title_c, len_sec, &ai_cfg, &extra_c, audio_only)
                 } else {
-                    build_highlight_prompt(&title_c, len_sec, &ai_cfg, None, &extra_c, is_multi)
+                    build_highlight_prompt(
+                        &title_c,
+                        len_sec,
+                        &ai_cfg,
+                        None,
+                        &extra_c,
+                        is_multi,
+                        audio_only,
+                    )
                 };
 
                 let res = {
@@ -1241,6 +1441,7 @@ pub async fn analyze_replay_highlights(
                         &ai_cfg.model,
                         len_sec,
                         is_song_mode,
+                        audio_only,
                         &app_c,
                         &bvid_c,
                         &label,
@@ -1259,6 +1460,7 @@ pub async fn analyze_replay_highlights(
                     ana_now,
                     total_chunks,
                     is_song_mode,
+                    audio_only,
                 );
 
                 let mut clips = res?;
@@ -1327,7 +1529,7 @@ pub async fn analyze_replay_highlights(
         let encoded_done = Arc::new(AtomicUsize::new(0));
         let analyzed_done = Arc::new(AtomicUsize::new(0));
 
-        emit_pipeline_progress(app, &bvid, ai_conc, 0, 0, total_chunks, is_song_mode);
+        emit_pipeline_progress(app, &bvid, ai_conc, 0, 0, total_chunks, is_song_mode, audio_only);
 
         let mut join_set: JoinSet<Result<Vec<HighlightClip>, String>> = JoinSet::new();
         for (idx, (start_sec, len_sec)) in chunks.into_iter().enumerate() {
@@ -1349,21 +1551,37 @@ pub async fn analyze_replay_highlights(
             let bvid_c = bvid.clone();
 
             join_set.spawn(async move {
-                let proxy_path = temp_dir_c.join(format!("proxy_{}.mp4", idx));
+                let proxy_path = temp_dir_c.join(if audio_only {
+                    format!("proxy_{}.mp3", idx)
+                } else {
+                    format!("proxy_{}.mp4", idx)
+                });
                 {
                     let _permit = ff_sem
                         .acquire()
                         .await
                         .map_err(|_| "转码并发槽位异常".to_string())?;
-                    create_proxy_chunk(
-                        &ffmpeg_bin_c,
-                        &source_c,
-                        &proxy_path,
-                        start_sec,
-                        len_sec,
-                        is_song_mode,
-                    )
-                    .await?;
+                    if audio_only {
+                        create_proxy_audio_chunk(
+                            &ffmpeg_bin_c,
+                            &source_c,
+                            &proxy_path,
+                            start_sec,
+                            len_sec,
+                            is_song_mode,
+                        )
+                        .await?;
+                    } else {
+                        create_proxy_chunk(
+                            &ffmpeg_bin_c,
+                            &source_c,
+                            &proxy_path,
+                            start_sec,
+                            len_sec,
+                            is_song_mode,
+                        )
+                        .await?;
+                    }
                 }
                 let enc_now = enc_counter.fetch_add(1, Ordering::Relaxed) + 1;
                 let ana_now = ana_counter.load(Ordering::Relaxed);
@@ -1375,6 +1593,7 @@ pub async fn analyze_replay_highlights(
                     ana_now,
                     total_chunks,
                     is_song_mode,
+                    audio_only,
                 );
 
                 let label = if is_multi {
@@ -1383,9 +1602,17 @@ pub async fn analyze_replay_highlights(
                     String::new()
                 };
                 let prompt = if is_song_mode {
-                    build_song_clip_prompt(&title_c, len_sec, &ai_cfg, &extra_c)
+                    build_song_clip_prompt(&title_c, len_sec, &ai_cfg, &extra_c, audio_only)
                 } else {
-                    build_highlight_prompt(&title_c, len_sec, &ai_cfg, None, &extra_c, is_multi)
+                    build_highlight_prompt(
+                        &title_c,
+                        len_sec,
+                        &ai_cfg,
+                        None,
+                        &extra_c,
+                        is_multi,
+                        audio_only,
+                    )
                 };
 
                 let res = {
@@ -1402,6 +1629,7 @@ pub async fn analyze_replay_highlights(
                         &prompt,
                         len_sec,
                         is_song_mode,
+                        audio_only,
                         &app_c,
                         &bvid_c,
                         &label,
@@ -1420,6 +1648,7 @@ pub async fn analyze_replay_highlights(
                     ana_now,
                     total_chunks,
                     is_song_mode,
+                    audio_only,
                 );
 
                 let mut clips = res?;
@@ -1629,12 +1858,54 @@ mod tests {
 
     #[test]
     fn build_song_clip_prompt_includes_lyrics_and_song_rules() {
-        let prompt = build_song_clip_prompt("歌杂回放", 1800, &AiConfig::default(), "留意日文歌");
+        let prompt = build_song_clip_prompt("歌杂回放", 1800, &AiConfig::default(), "留意日文歌", true);
         assert!(prompt.contains("歌词"));
+        assert!(prompt.contains("纯音轨"));
         assert!(prompt.contains("lyrics"));
         assert!(prompt.contains("《晴天》"));
         assert!(prompt.contains("留意日文歌"));
         assert!(prompt.contains("不要为了少挑而漏掉歌曲"));
+    }
+
+    #[test]
+    fn build_fast_audio_proxy_args_skips_video_before_input() {
+        let hl = build_fast_audio_proxy_args(
+            Path::new("src.mp4"),
+            Path::new("out.mp3"),
+            1800,
+            1800,
+            false,
+        );
+        let vn_idx = hl.iter().position(|a| a == "-vn").unwrap();
+        let i_idx = hl.iter().position(|a| a == "-i").unwrap();
+        assert!(vn_idx < i_idx);
+        assert!(hl.iter().any(|a| a == "libmp3lame"));
+        assert!(hl.iter().any(|a| a == "16000"));
+        assert!(hl.iter().any(|a| a == "40k"));
+
+        let song = build_fast_audio_proxy_args(
+            Path::new("src.mp4"),
+            Path::new("out.mp3"),
+            0,
+            1800,
+            true,
+        );
+        assert!(song.iter().any(|a| a == "24000"));
+        assert!(song.iter().any(|a| a == "64k"));
+    }
+
+    #[test]
+    fn build_agy_prompt_specifies_full_audio_window_for_audio_only() {
+        let audio_prompt =
+            build_agy_chunk_prompt("C:/tmp/proxy_0.mp3", "BODY", 1800, true);
+        assert!(audio_prompt.contains("AudioOptions"));
+        assert!(audio_prompt.contains("\"EndTime\":1800000"));
+        assert!(!audio_prompt.contains("VideoOptions"));
+
+        let video_prompt =
+            build_agy_chunk_prompt("C:/tmp/proxy_0.mp4", "BODY", 1800, false);
+        assert!(video_prompt.contains("VideoOptions"));
+        assert!(!video_prompt.contains("AudioOptions"));
     }
 
     #[test]

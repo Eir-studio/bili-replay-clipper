@@ -103,7 +103,7 @@ export function App() {
   );
   const [pendingHotUpdate, setPendingHotUpdate] =
     useState<FrontendHotUpdatePayload | null>(null);
-  const [appVersion, setAppVersion] = useState<string>("1.2.0");
+  const [appVersion, setAppVersion] = useState<string>("1.2.1");
   const [availableUpdate, setAvailableUpdate] = useState<Update | null>(null);
   const [updateModalOpen, setUpdateModalOpen] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);

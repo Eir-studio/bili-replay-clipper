@@ -41,6 +41,7 @@ export type BiliAccount = {
 };
 
 export type AnalysisMode = "highlights" | "song_clips";
+export type AiInputMode = "audio_only" | "video_audio";
 export type BiliUploadLine = "auto" | "bldsa" | "bda2" | "tx" | "alia";
 export type MediaDownloadMode =
   | "video_muxed"
@@ -113,6 +114,7 @@ export type AppSettings = {
   autoAnalyzeAndClip: boolean;
   clipMode: "copy" | "reencode";
   aiConcurrency: number;
+  aiInputMode: AiInputMode;
   defaultAnalysisMode: AnalysisMode;
   exportSongMp3: boolean;
   biliUploadLine: BiliUploadLine;

@@ -161,6 +161,8 @@ pub struct AppSettings {
     pub clip_mode: String, // "copy" | "reencode"
     #[serde(default = "default_ai_concurrency")]
     pub ai_concurrency: usize,
+    #[serde(default = "default_ai_input_mode")]
+    pub ai_input_mode: String, // "audio_only" | "video_audio"
     #[serde(default = "default_analysis_mode")]
     pub default_analysis_mode: String, // "highlights" | "song_clips"
     #[serde(default)]
@@ -181,6 +183,10 @@ pub struct AppSettings {
 
 fn default_ai_concurrency() -> usize {
     4
+}
+
+fn default_ai_input_mode() -> String {
+    "audio_only".to_string()
 }
 
 fn default_analysis_mode() -> String {
@@ -209,6 +215,7 @@ impl Default for AppSettings {
             auto_analyze_and_clip: false,
             clip_mode: "copy".to_string(),
             ai_concurrency: default_ai_concurrency(),
+            ai_input_mode: default_ai_input_mode(),
             default_analysis_mode: default_analysis_mode(),
             export_song_mp3: false,
             bili_upload_line: default_bili_upload_line(),

@@ -21,6 +21,7 @@ import {
 import { useAppStore } from "../store/useAppStore.ts";
 import { useWorkbenchStore } from "../store/useWorkbenchStore.ts";
 import type {
+  AiInputMode,
   AnalysisMode,
   BiliUploadLine,
   ToolInstallProgressEvent,
@@ -137,7 +138,7 @@ export function SettingsView() {
                 AI 模型配置（直接挑精彩片段与简短概括）
               </h2>
               <p className="mt-0.5 text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                推荐使用 Gemini 原生视频直传模式，软件会自动压制 360p 1fps 轻量视频交给 AI 观看
+                默认仅提取轻量 MP3 音轨交给 AI 评判（提速 3~5 倍），也可随时切换为音视频同看
               </p>
             </div>
             <button
@@ -450,27 +451,54 @@ export function SettingsView() {
               </div>
             </div>
 
-            <div className="sm:col-span-2">
-              <label
-                className="mb-1 block text-[12px] font-medium"
-                style={{ color: "var(--text-secondary)" }}
-              >
-                长视频分段并发数（自动并行压制 + 并发看片，已跳过弹幕）
-              </label>
-              <select
-                className="wb-select h-8 w-full sm:w-64"
-                value={settings.aiConcurrency}
-                onChange={(e) =>
-                  updateSettings({
-                    aiConcurrency: Math.max(1, Math.min(8, Number(e.target.value) || 4)),
-                  })
-                }
-              >
-                <option value={2}>2 路（低负载）</option>
-                <option value={3}>3 路（稳定）</option>
-                <option value={4}>4 路（推荐，6小时约 4~5 分钟）</option>
-                <option value={6}>6 路（极速，CPU 占用较高）</option>
-              </select>
+            <div className="grid gap-3.5 sm:col-span-2 sm:grid-cols-2">
+              <div>
+                <label
+                  className="mb-1 block text-[12px] font-medium"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  AI 分析读取方式
+                </label>
+                <select
+                  className="wb-select h-8 w-full"
+                  value={settings.aiInputMode || "audio_only"}
+                  onChange={(e) =>
+                    updateSettings({
+                      aiInputMode: e.target.value as AiInputMode,
+                    })
+                  }
+                >
+                  <option value="audio_only">
+                    仅读音轨（极速，默认，提速 3~5 倍）
+                  </option>
+                  <option value="video_audio">
+                    音视频同看（含画面，适合沉默操作局/看字幕）
+                  </option>
+                </select>
+              </div>
+
+              <div>
+                <label
+                  className="mb-1 block text-[12px] font-medium"
+                  style={{ color: "var(--text-secondary)" }}
+                >
+                  长视频分段并发数（跳过弹幕）
+                </label>
+                <select
+                  className="wb-select h-8 w-full"
+                  value={settings.aiConcurrency}
+                  onChange={(e) =>
+                    updateSettings({
+                      aiConcurrency: Math.max(1, Math.min(8, Number(e.target.value) || 4)),
+                    })
+                  }
+                >
+                  <option value={2}>2 路（低负载）</option>
+                  <option value={3}>3 路（稳定）</option>
+                  <option value={4}>4 路（推荐）</option>
+                  <option value={6}>6 路（极速，CPU 占用较高）</option>
+                </select>
+              </div>
             </div>
 
             <div className="sm:col-span-2">

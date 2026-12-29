@@ -21,6 +21,9 @@
   - **Google Gemini 原生视频直传 API**：默认推荐（未安装反重力 CLI 的电脑自动默认此模式），支持官方或兼容中转站。
   - **OpenAI 兼容多模态接口**：适配 GPT-4o / Qwen-VL 等（自动均匀抽帧）。
   - **Antigravity（反重力 CLI，免 API Key）**：本机已安装并登录 `agy.exe` 时自动切换此模式，无需额外填写 API Key。
+- **AI 极速「仅读音轨」分析模式（v1.2.1 新增，默认开启）**：
+  - 本地依然下载完整原片视频（切片输出保持完整高清画面），但送给 AI 评判时默认仅用 `ffmpeg -vn` 秒提轻量单声道 MP3 音轨（跳过 AV1/HEVC 视频解码与视觉传输，提速 3~5 倍）。
+  - 歌切、杂谈、吐槽、情绪高能场景准确率几乎无损；遇到沉默操作局或强依赖画面字幕时，可在切片页或设置中一键切回 **「音视频同看」**。
 - **AV1/HEVC 极速跳帧压缩与多段流水线并发**：
   - 双输入解封装层跳帧（`-discard nokey`）+ 音频直提（`-vn`），30 分钟 1080p60 AV1 录播仅需数十秒即可压制完成。
   - 多段自动流水线并发压制与并发看片（默认 4 路，可在设置调节）。
@@ -39,7 +42,7 @@
 
 ## 安装与快速使用
 
-1. 前往 [Releases](https://github.com/Eir-studio/bili-replay-clipper/releases/latest) 下载 **`bili-replay-clipper_1.2.0_x64-setup.exe`**（推荐安装包）或便携版 `.zip`。
+1. 前往 [Releases](https://github.com/Eir-studio/bili-replay-clipper/releases/latest) 下载 **`bili-replay-clipper_1.2.1_x64-setup.exe`**（推荐安装包）或便携版 `.zip`。
 2. 双击安装并打开软件。
 3. 如顶部提示缺少 `yt-dlp` / `ffmpeg`，点击 **「一键自动下载缺失依赖」** 等待自动完成（仅首次需要）。
 4. 在左侧栏点击 **「扫码登录 B站账号」**，用哔哩哔哩 App 扫码登录。

@@ -2,7 +2,7 @@
 
 [package]
 name = "bili-replay-clipper"
-version = "1.2.0"
+version = "1.2.1"
 description = "B站录播下载与 AI 精彩切片桌面工具"
 edition = "2021"
 
