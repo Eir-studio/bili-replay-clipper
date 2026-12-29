@@ -235,18 +235,17 @@ export function WindowChrome({
           {/* App Icon Box */}
           <div
             data-tauri-drag-region
-            className="mr-2 flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[5px]"
+            className="mr-2 flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-[6px]"
             style={{
-              border: "1.5px solid #475569",
-              backgroundColor: "#ffffff",
+              background: "linear-gradient(135deg, #ff7aa2 0%, #fb7299 55%, #ec4899 100%)",
+              boxShadow: "0 1px 2px rgba(236, 72, 153, 0.35)",
             }}
             title={APP_META.name}
           >
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none">
-              <rect x="1" y="1" width="4" height="4" rx="1" fill="#2563eb" />
-              <rect x="7" y="1" width="4" height="4" rx="1" fill="#64748b" />
-              <rect x="1" y="7" width="4" height="4" rx="1" fill="#64748b" />
-              <rect x="7" y="7" width="4" height="4" rx="1" fill="#94a3b8" />
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none">
+              <path d="M5.2 2.4L7 4.4M10.8 2.4L9 4.4" stroke="#ffffff" strokeWidth="1.4" strokeLinecap="round" />
+              <rect x="2.2" y="4.5" width="11.6" height="8.5" rx="2.4" fill="#ffffff" />
+              <path d="M6.8 6.8L10.4 8.75L6.8 10.7V6.8Z" fill="#0ea5e9" />
             </svg>
           </div>
 
